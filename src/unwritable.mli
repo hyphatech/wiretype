@@ -1,6 +1,8 @@
 (** What could not be written: where in the value, a code a caller branches on,
     and a sentence about that one place. Writing stops at the first, since a
-    document written in part is no document. *)
+    document written in part is no document.
+
+    Its documents, a page for each part: [$(opam var wiretype:doc)/llms.txt]. *)
 
 type code =
   | Read_only

@@ -1,6 +1,8 @@
 (** JSON's two spellings that are not obvious, written into a buffer: what a
     document is written with, and what a caller writing JSON by hand -- a log
-    line -- writes with too, so the two spell alike. *)
+    line -- writes with too, so the two spell alike.
+
+    Its documents, a page for each part: [$(opam var wiretype:doc)/llms.txt]. *)
 
 val number : Buffer.t -> float -> unit
 (** In the fewest digits that read back as the same double, and of those the

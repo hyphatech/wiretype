@@ -3,7 +3,9 @@
    in-process by the deriver this executable links, which reports a refusal
    as an error in its output. *)
 
-open Ppxlib
+open Ppxlib [@@litany.allow
+              "open-of-ordinary-module: every ppxlib rewriter opens Ppxlib to \
+               read the AST it matches"]
 
 let contains s sub =
   let n = String.length s and m = String.length sub in

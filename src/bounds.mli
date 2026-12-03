@@ -1,7 +1,10 @@
 (** The bounds a description states, each one a value breaks said with a code
     and a sentence: the reader and the writer hold a value to them alike, so
     what {!Encode} writes {!Decode} reads, and the two say a bound in the same
-    words. *)
+    words.
+
+    Its page, with its examples:
+    [$(opam var wiretype:doc)/pages/guide/bounds.md]. *)
 
 type broken = (Problem.code * string) list
 (** Each bound broken, in the order the description states them; empty where the

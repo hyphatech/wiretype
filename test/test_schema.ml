@@ -246,7 +246,8 @@ let test_cases_are_one_of_each () =
 
 (* A tag that may be left out is optional in the case it stands for, and in no
    other: a move is [{"pass": true}] or a point with no [pass] at all. *)
-type move = Pass | Play of (int * int)
+type square = int * int
+type move = Pass | Play of square
 
 let move_json =
   let passed =

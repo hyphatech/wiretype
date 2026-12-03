@@ -2,6 +2,9 @@
     and everything that reads a description walks -- the decoder, the encoder,
     the schema printers, and anybody with a use of their own.
 
+    Its page, with its examples:
+    [$(opam var wiretype:doc)/pages/guide/walking.md].
+
     It is the library's API and its promise: a constructor added is a new
     version, so a walk that matches every case is told by the compiler. A
     description is built with the combinators in {!Wiretype}; one built here

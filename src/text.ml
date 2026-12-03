@@ -106,7 +106,7 @@ let spelled x =
     let exp = e + n - 1 in
     let b = Buffer.create 24 in
     if Float.sign_bit x then Buffer.add_char b '-';
-    if exp >= -4 && exp < max 16 n then
+    if exp >= -4 && exp < Int.max 16 n then
       begin if e >= 0 then (
         Buffer.add_string b digits;
         Buffer.add_string b (String.make e '0'))

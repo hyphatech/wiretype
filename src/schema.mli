@@ -2,6 +2,11 @@
     2020-12 and as Zod, so the two cannot disagree. It knows no HTTP: a web
     framework's document is built from it, and so can anybody's.
 
+    Its page, with its examples:
+    [$(opam var wiretype:doc)/pages/guide/json-schema.md].
+
+    Its page, with its examples: [$(opam var wiretype:doc)/pages/guide/zod.md].
+
     A description is walked in a {!dir}ection: what a request's body reads
     ({!Decode}) and what an answer writes ({!Encode}) differ where a member is
     read-only, write-only, or made by {!Wiretype.Object.opt_mem}, which reads

@@ -1,6 +1,8 @@
 (** JSON as descriptions: one value describes a shape, reads it, writes it and
     says what it is.
 
+    Its documents, a page for each part: [$(opam var wiretype:doc)/llms.txt].
+
     {[
     module J = Wiretype
 

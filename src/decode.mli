@@ -1,5 +1,8 @@
 (** Reading a document by its description: every problem it has, but for one
-    that ends reading, which is reported alone. *)
+    that ends reading, which is reported alone.
+
+    Its page, with its examples:
+    [$(opam var wiretype:doc)/pages/guide/reading.md]. *)
 
 val run :
   ?max_depth:int ->

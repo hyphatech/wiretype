@@ -15,6 +15,7 @@ help: ## list targets
 setup: ## create the switch and install dependencies
 	@command -v bun >/dev/null 2>&1 || echo "The Zod rows and the documentation site need Bun 1.3 or later."
 	@opam switch list --short | grep -qx $(SWITCH) || opam switch create $(SWITCH) --empty -y
+	opam repo add open-opam https://github.com/open-opam/opam-repository.git --switch=$(SWITCH) --rank=1
 	opam install . --switch=$(SWITCH) --deps-only --with-test --with-dev-setup -y
 	cd test/zod && bun install --frozen-lockfile
 
@@ -28,10 +29,12 @@ test: test-zod ## run the tests
 test-zod: ## run the kinds' rows through Zod
 	cd test/zod && bun test
 
-# Release is the profile opam installs with.
-lint: ## check formatting, docs and the release build
+# Release is the profile opam installs with. litany holds the code to
+# Hypha's rules, as the litany file selects them.
+lint: ## check formatting, docs, the release build and Hypha's rules
 	$(OPAM) dune build @all @fmt @doc
 	$(OPAM) dune build --profile release @all
+	$(OPAM) litany check
 
 fmt: ## format the code
 	$(OPAM) dune fmt

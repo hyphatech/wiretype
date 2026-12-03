@@ -348,7 +348,8 @@ let rec walk_at_depth : type a. ctx -> dir -> string -> int -> a S.t -> t =
       let keys = walk_at_depth ctx dir (at ^ "[name]") depth d.key in
       (match undescribed keys with
       | String _ -> ()
-      | _ ->
+      | Any | Null | Boolean | Number _ | Integer _ | Array _ | Tuple _ | Dict _
+      | Object _ | Ref _ | Nullable _ | Union _ | Tagged _ | Described _ ->
           error ctx at Key_not_text
             "A map's names are text, and its key's description is not.");
       Dict
@@ -760,7 +761,11 @@ module Json_schema = struct
 
   let document components root =
     let root =
-      match of_t root with Value.Object members -> members | _ -> []
+      match of_t root with
+      | Value.Object members -> members
+      | Value.Null | Value.Bool _ | Value.Number _ | Value.String _
+      | Value.Array _ ->
+          []
     in
     Value.Object
       ((("$schema", str "https://json-schema.org/draft/2020-12/schema") :: root)
@@ -923,7 +928,11 @@ module Zod = struct
         let record =
           match undescribed d.keys with
           | String { words = Some _; _ } -> "z.partialRecord("
-          | _ -> "z.record("
+          | String { words = None; _ }
+          | Any | Null | Boolean | Number _ | Integer _ | Array _ | Tuple _
+          | Dict _ | Object _ | Ref _ | Nullable _ | Union _ | Tagged _
+          | Described _ ->
+              "z.record("
         in
         checked
           (record
@@ -1003,7 +1012,9 @@ module Zod = struct
           ((match s with
              | Object o -> comment "" o.about
              | Described d -> comment "" d.doc
-             | _ -> "")
+             | Any | Null | Boolean | Number _ | Integer _ | String _ | Array _
+             | Tuple _ | Dict _ | Ref _ | Nullable _ | Union _ | Tagged _ ->
+                 "")
           ^ Printf.sprintf
               "export const %sSchema = %s;\n\
                export type %s = z.infer<typeof %sSchema>;\n\n"
@@ -1266,12 +1277,11 @@ module Melange = struct
     | `Null -> "JSONNull"
     | `Any -> "_"
 
-  let either = function
+  let rec either = function
     | [] -> "nothing at all"
     | [ w ] -> w
-    | ws ->
-        let rev = List.rev ws in
-        String.concat ", " (List.rev (List.tl rev)) ^ " or " ^ List.hd rev
+    | [ w; last ] -> w ^ " or " ^ last
+    | w :: rest -> w ^ ", " ^ either rest
 
   let declare st ~hint ~doc body =
     let tname = fresh st.types hint in
@@ -1399,12 +1409,14 @@ module Melange = struct
         let n = List.length items in
         let vars = List.init n (fun i -> Printf.sprintf "i%d" i) in
         let tuple vs =
-          if n = 1 then List.hd vs else "(" ^ String.concat ", " vs ^ ")"
+          match vs with [ v ] -> v | vs -> "(" ^ String.concat ", " vs ^ ")"
         in
         {
           ty =
-            (if n = 1 then (List.hd items).ty
-             else String.concat " * " (List.map (fun p -> paren p.ty) items));
+            (match items with
+            | [ item ] -> item.ty
+            | items ->
+                String.concat " * " (List.map (fun p -> paren p.ty) items));
           read =
             Printf.sprintf
               "(fun ctx path j -> match Wire.tuple %d ctx path j with | None \

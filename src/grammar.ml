@@ -760,7 +760,9 @@ let domain host =
     let cps = List.filter_map Fun.id read in
     let rtl =
       Array.exists (fun c ->
-          match bidi_class c with R | AL | AN -> true | _ -> false)
+          match bidi_class c with
+          | R | AL | AN -> true
+          | L | EN | ES | CS | ET | ON | BN | NSM | Other -> false)
     in
     (not (List.exists rtl cps)) || List.for_all bidi_label cps
 
