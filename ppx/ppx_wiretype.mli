@@ -2,6 +2,12 @@
     [<name>_json] -- [json] for a type named [t] -- and in a signature its
     [val].
 
+    Its documents, a page for each part:
+    [$(opam var ppx_wiretype:doc)/llms.txt].
+
+    Its page, with its examples:
+    [$(opam var ppx_wiretype:doc)/pages/guide/deriver.md].
+
     - A {b record} is an object named by the type (a [t] by its module), each
       field a member; one with parameters is named only by [[@@kind]]. An
       [option] field may be left out or [null] ([Object.opt_mem]). An option of

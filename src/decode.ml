@@ -816,7 +816,10 @@ and dict : type k v. st -> path -> int -> (k, v) S.dict -> (k * v) list option =
      let spelling k =
        match d.key with
        | S.String _ -> None
-       | _ -> Result.to_option (Encode.run d.key k)
+       | S.Null _ | S.Bool | S.Int _ | S.Int64 _ | S.Number _ | S.Enum _
+       | S.List _ | S.Tuple _ | S.Dict _ | S.Nullable _ | S.Object _ | S.Any _
+       | S.Map _ | S.Value | S.Rec _ ->
+           Result.to_option (Encode.run d.key k)
      in
      let repeated at =
        report st at P.Repeated_member "This member is given more than once.";
@@ -874,7 +877,9 @@ and key : type k. st -> path -> k S.t -> string -> k option =
  fun st at shape name ->
   match shape with
   | S.String l -> string_bounded st at l name
-  | _ -> (
+  | S.Null _ | S.Bool | S.Int _ | S.Int64 _ | S.Number _ | S.Enum _ | S.List _
+  | S.Tuple _ | S.Dict _ | S.Nullable _ | S.Object _ | S.Any _ | S.Map _
+  | S.Value | S.Rec _ -> (
       let quoted =
         state ~max_depth:st.max_depth ~max_problems:st.max_problems
           (Text.quote name)

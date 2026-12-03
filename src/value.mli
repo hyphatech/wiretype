@@ -1,5 +1,7 @@
 (** Any JSON value: what reads what nobody described.
 
+    Its documents, a page for each part: [$(opam var wiretype:doc)/llms.txt].
+
     A number is a double, as I-JSON's (RFC 7493) are; an exact integer is read
     through a description ({!Wiretype.int}), which reads the digits. An object's
     members are in the order the document has them. *)

@@ -1,4 +1,7 @@
-open Ppxlib
+open Ppxlib [@@litany.allow
+              "open-of-ordinary-module: every ppxlib rewriter opens Ppxlib to \
+               read the AST it matches"]
+
 module B = Ast_builder.Default
 
 (* ------------------------------------------------------------------ *)
@@ -1296,7 +1299,8 @@ let str_type_decl ~ctxt (rec_flag, tds) =
                           [%expr
                             Stdlib.ignore
                               (Stdlib.Lazy.force
-                                 [%e B.evar ~loc (lazy_name td.ptype_name.txt)])])
+                                 [%e B.evar ~loc (lazy_name td.ptype_name.txt)]
+                                : _ Wiretype.t)])
                         plain));
             ];
         ])
@@ -1358,7 +1362,7 @@ let () =
       Attribute.T A.ct_with;
     ]
   in
-  ignore
+  Deriving.ignore
     (Deriving.add "wiretype"
        ~str_type_decl:
          (Deriving.Generator.V2.make_noarg ~attributes str_type_decl)

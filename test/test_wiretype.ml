@@ -1042,9 +1042,9 @@ let only_itself () =
     (J.decode chain_json {|{"next":{"next":null}}|} = Ok chain)
 
 let malformed_descriptions () =
-  let refused name message f =
+  let refused (type a) name message (f : unit -> a) =
     Alcotest.check_raises name (Invalid_argument message) (fun () ->
-        ignore (f ()))
+        ignore (f () : a))
   in
   let obj () = J.Object.map (fun a -> a) in
   let case tag =
@@ -1855,9 +1855,12 @@ let raised_across_domains make read =
               while not (Atomic.get go) do
                 Domain.cpu_relax ()
               done;
-              match read shape with
+              (match read shape with
               | () -> ()
-              | exception _ -> Atomic.incr raised))
+              | exception _ -> Atomic.incr raised)
+              [@litany.allow
+                "suspicious-catch-all-handler: the count is of every exception \
+                 a read raises, whichever it is"]))
     in
     Atomic.set go true;
     List.iter Domain.join readers

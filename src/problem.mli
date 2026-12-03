@@ -2,7 +2,9 @@
     sentence about that one place. Decoding reports every problem a document
     has, but for a {!Syntax} or {!Too_deep} one, which is reported alone, and
     past its limit of problems, where it stops and ends the list with a
-    {!Too_many_problems}. *)
+    {!Too_many_problems}.
+
+    Its documents, a page for each part: [$(opam var wiretype:doc)/llms.txt]. *)
 
 type segment =
   | Member of string

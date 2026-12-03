@@ -13,7 +13,7 @@ documentation site, [docs/](docs/src/content/docs/index.mdx).
 make setup   # once: the switch wiretype, all dependencies, and Zod
 make test    # every suite, the kinds' rows through Zod, and the shared rows
              # through the printed Melange module
-make lint    # formatting, odoc, and the release build
+make lint    # formatting, odoc, the release build, and Hypha's rules by litany
 make fmt     # format in place
 make docs    # the documentation site into _build/docs, as Pages publishes it, and
              # agents/ from its pages; docs-serve serves it
@@ -185,8 +185,12 @@ break.
   the pages on every pull request and fails if `agents/` then differs.
 - **The opens are `Tuple`'s, inside `Tuple.( ... )` as its `.mli` says, and
   the deriver's `Ppxlib` and `Ast_pattern`**, which every ppxlib rewriter
-  opens to read the AST it matches. Symptom:
-  `rg -n '\bopen |\b[A-Z]\w*\.[(\[{]' src ppx` finds any other.
+  opens to read the AST it matches. Symptom: `make lint`'s litany reports
+  `open-of-ordinary-module`, which each `open Ppxlib` is allowed with its
+  reason beside it.
+- **The `litany` file's one addition is a `per-path` for `src/gen/`**:
+  build-time programs that print the tables dune writes into modules, which
+  the gold copy's paths take for the library's code.
 
 ## Changes and releases
 

@@ -1,5 +1,7 @@
 (** The grammars behind the ready-made kinds. Each accepts no string the
-    browser's Zod check for it refuses; each refusal is a sentence. *)
+    browser's Zod check for it refuses; each refusal is a sentence.
+
+    Its documents, a page for each part: [$(opam var wiretype:doc)/llms.txt]. *)
 
 val instant_of_string : string -> (Ptime.t, string) result
 (** RFC 3339 [date-time] as Zod's [iso.datetime({ offset: true })] reads it: a

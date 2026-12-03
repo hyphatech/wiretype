@@ -1,4 +1,7 @@
-(** Writing a value by its description, minified. *)
+(** Writing a value by its description, minified.
+
+    Its page, with its examples:
+    [$(opam var wiretype:doc)/pages/guide/writing.md]. *)
 
 val max_depth : int
 (** How deep a document may nest: what {!Decode.run} reads unless told
