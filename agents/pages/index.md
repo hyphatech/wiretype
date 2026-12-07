@@ -4,8 +4,8 @@ Data contracts for modern OCaml.
 
 wiretype describes a JSON shape once, or derives it from your type. That one
 value reads a document and reports every problem in it, each at its path
-with a code a client can act on; writes a value; checks the bounds it
-states; and prints itself as JSON Schema, as Zod and as Melange, so a
+with a code a client can act on. It writes a value, checks the bounds it
+states and prints itself as JSON Schema, as Zod and as Melange, so a
 server, a browser and a model's tool call read the same contract.
 
 ```ocaml title="line.ml"
@@ -29,7 +29,7 @@ opam install wiretype ppx_wiretype
 
 | Package | What it is |
 |---|---|
-| `wiretype` | descriptions: reading, writing, bounds, kinds, schemas; links Ptime, Mtime and Uuidm alone |
+| `wiretype` | descriptions: reading, writing, bounds, kinds, schemas. Links Ptime, Mtime and Uuidm alone |
 | `ppx_wiretype` | `[@@deriving wiretype]`, which writes a type's description |
 
 A program that only writes its descriptions by hand needs `wiretype` alone.

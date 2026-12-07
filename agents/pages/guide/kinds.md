@@ -72,7 +72,7 @@ ipv6      "FE80::1" -> "FE80::1"
   the years 0000 to 9999 once in UTC, which no `Ptime.t` is.
 - **`date`** is `(year, month, day)`, as RFC 3339's `full-date`.
 - **`duration`** is ISO 8601: weeks, or days, hours, minutes and seconds,
-  to the millisecond; never years or months, which are no number of
+  to the millisecond, but never years or months, which are no number of
   milliseconds. A day is 24 hours. One longer than an `Mtime.Span.t`
   holds, or a negative one, which ISO 8601 has no spelling for, is
   refused.
@@ -82,7 +82,7 @@ ipv6      "FE80::1" -> "FE80::1"
   Any 128 bits are a `Uuidm.t`, so one of another version, or of a variant
   RFC 9562 does not define, is unwritable.
 - **`base64`** is RFC 4648 §4's padded base64, and **`base64url`** §5's
-  unpadded base64url; the OCaml string holds the bytes.
+  unpadded base64url. The OCaml string holds the bytes.
 - **`uri`** is RFC 3986, less what the URL standard refuses: a port past
   65535, an `IPvFuture` host, an empty host after userinfo or before a
   port, an `http`, `https`, `ws`, `wss` or `ftp` URI with no host or a host

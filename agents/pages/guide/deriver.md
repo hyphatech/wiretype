@@ -38,7 +38,7 @@ On a field:
 |---|---|
 | `[@default e]` | a missing member reads as `e` |
 | `[@key "k"]` | names the member on the wire |
-| `[@with d]` | describes the field by `d`; on an `option`, the inner type's |
+| `[@with d]` | describes the field by `d`. On an `option`, the inner type's |
 | `[@min]`, `[@max]`, `[@multiple_of]` | bound an `int`, `int64` or `float` |
 | `[@above]`, `[@below]` | bound a `float`, greater and less than |
 | `[@min_length]`, `[@max_length]` | bound a `string`, in code points |
@@ -48,7 +48,7 @@ On a field:
 | `[@read_only]` | in answers alone: never read, and in no request's schema |
 | `[@write_only]` | in requests alone: never written, and in no answer's schema |
 | `[@wiretype.deprecated]` | the schema says it is deprecated |
-| `[@examples [...]]` | the schema's examples; on an `option`, values of the inner type |
+| `[@examples [...]]` | the schema's examples. On an `option`, values of the inner type |
 
 An `option` field may be left out or `null`, as `Object.opt_mem` reads it.
 An option of an option, or of `unit`, is refused wherever it is written --
@@ -133,7 +133,7 @@ A type of the group that refers to itself is described through `J.rec'`:
 type tree = { label : string; children : tree list } [@@deriving wiretype]
 ```
 
-A recursive type with no parameter is built as its module loads; one with
+A recursive type with no parameter is built as its module loads. One with
 parameters is a function, each of whose descriptions is built a level at a
 time as it is first read, written or walked. Either may be shared between
 domains.
@@ -198,7 +198,7 @@ let () =
 ```
 
 Of what it prints, the product, the drawing, the person and the tree.
-`secret` is write-only, so no answer has it; `answer` and `products` have
+`secret` is write-only, so no answer has it. `answer` and `products` have
 no kind, so neither is a component, and each would be written where it is
 used:
 
@@ -255,7 +255,7 @@ export type Tree = z.infer<typeof TreeSchema>;
 
 An attribute spelt `[@wiretype.x]` for no `x` above, or one of these where
 it is not read -- a `[@key]` on a constructor -- is refused, since it would
-say nothing; a short name that is none of these is left to another
+say nothing. A short name that is none of these is left to another
 deriver.
 
 A function, an object type and a variant constructor with more than one
