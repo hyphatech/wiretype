@@ -21,7 +21,7 @@
 - [Zod](pages/guide/zod.md): Print a walk's components as TypeScript over zod/mini.
 - [Melange](pages/guide/melange.md): Print a walk's components as a Melange module that reads and writes in the browser as the server does.
 - [Walking a description](pages/guide/walking.md): Walk Shape.t, the public representation of a description, to make something of your own from it.
-- [Performance](pages/guide/performance.md): How fast wiretype reads and writes JSON and TOML, and what it allocates, beside yojson, jsont and toml doing the same work.
+- [Performance](pages/guide/performance.md): How fast wiretype reads and writes JSON and TOML, and how much memory it uses, beside yojson, jsont and toml.
 - [What it does not do](pages/guide/what-it-does-not-do.md): What wiretype leaves to other libraries.
 
 ## Reference

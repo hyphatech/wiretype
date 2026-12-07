@@ -91,7 +91,7 @@ whole schema: the root, with its components under `$defs`:
 ```
 
 `Json_schema.of_t` refers to a component at `defs`, `"#/$defs/"` unless
-given; OpenAPI's is `"#/components/schemas/"`, which the program's last
+given. OpenAPI's is `"#/components/schemas/"`, which the program's last
 line uses for the answer:
 
 ```console
@@ -112,11 +112,13 @@ it before printing:
 | `Unwritable` | a case's tag, or an example, that cannot be written: an example outside its member's bounds among them |
 
 What a schema can say only loosely is printed loosely and listed in
-`Schema.loose`, never guessed at: any JSON (`Value.shape`), which says
-nothing of its shape; a recursive description with no kind, where its
-expansion stops; an integer's bound past 2^53, which is left out since a
-double holds it only roughly; and a value of several sorts that none of
-its descriptions reads.
+`Schema.loose`, never guessed at:
+
+- Any JSON (`Value.shape`), which says nothing of its shape.
+- A recursive description with no kind, where its expansion stops.
+- An integer's bound past 2^53, which is left out since a double holds it
+  only roughly.
+- A value of several sorts that none of its descriptions reads.
 
 ```ocaml title="loose.ml"
 module J = Wiretype

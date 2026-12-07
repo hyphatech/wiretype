@@ -55,8 +55,8 @@ What happened:
 
 ## Print the schemas
 
-The same description, as the schemas a client reads -- an answer here;
-walked as a request (`Decode`) it is `LineInput`, whose `note` may be
+The same description, as the schemas a client reads -- an answer here.
+Walked as a request (`Decode`) it is `LineInput`, whose `note` may be
 `null`:
 
 ```ocaml title="schemas.ml"

@@ -72,26 +72,26 @@ sends.
 | any JSON | `Js.Json.t` |
 | null | `unit` |
 | a number | `float` |
-| an integer | `int` where both its bounds lie within 32 bits, which Melange's `int` holds; otherwise a whole `float`, refused past 2^53 as `z.int()` refuses it |
+| an integer | `int` where both its bounds lie within 32 bits, which Melange's `int` holds. Otherwise a whole `float`, refused past 2^53 as `z.int()` refuses it |
 | a string | `string`, its length counted in code points |
 | an enum | a variant, a constructor per word |
 | a list | an `array` |
 | a tuple | a tuple |
 | a map | an array of pairs, in the document's order |
-| an object | a record; one with no kind is named by its place, `order_line_note`, and one with no members is `unit` |
-| a member that may be left out | an `option`; absent and `null` are both `None` where it is nullable too |
+| an object | a record. One with no kind is named by its place, `order_line_note`, and one with no members is `unit` |
+| a member that may be left out | an `option`. Absent and `null` are both `None` where it is nullable too |
 | a value of several sorts | a variant by sort: `Boolean of _`, `Number of _`, `String of _`, `Array of _`, `Object of _` |
 | a union by tag | a variant, a constructor per case with the case's members as an inline record |
 | an instant, a duration, a UUID | the module's own abstract types |
 
 A name is made as OCaml wants one: a field in lower case with each run of
 other characters as `_`, a quote kept only after its first character, a
-keyword given `_` after it, and a name with no letter or digit `empty`; a
-constructor
-with its first letter raised, `W` before a digit; a twin gets `_2`. A
-word may be `None`, `Some`, `Ok` or `Error`: the module declares the
-stdlib's again after its types, so `None` there is the option's and a
-word's own is reached through its type, `(None : phase)`. A member's `~field` names its record's field instead -- `kind` for a member
+keyword given `_` after it, and a name with no letter or digit `empty`. A
+constructor has its first letter raised, `W` before a digit. A twin gets
+`_2`. A word may be `None`, `Some`, `Ok` or `Error`: the module declares
+the stdlib's again after its types, so `None` there is the option's and a
+word's own is reached through its type, `(None : phase)`. A member's
+`~field` names its record's field instead -- `kind` for a member
 `"type"`, not `type_` -- and the deriver gives it wherever a field is
 renamed. A schema that is no object or enum is an alias of what it prints
 as.
@@ -101,23 +101,23 @@ as.
 The browser differs from the server in these places, by design, each where
 JavaScript decides it:
 
-- a whole number past 2^53, which a double holds only as its neighbour, is
-  refused by an integer, where the server reads it;
-- a whole number written as digits no double is exactly is read by a number
+- A whole number past 2^53, which a double holds only as its neighbour, is
+  refused by an integer, where the server reads it.
+- A whole number written as digits no double is exactly is read by a number
   as the double nearest it, since `JSON.parse` has rounded it, where the
-  server refuses it; and one the browser would write so is refused;
-- a member given twice is read as the last of them, as `JSON.parse` reads
-  it, where the server refuses it;
-- a URI is held to the browser's `URL`, not to the server's grammar;
-- text that is not JSON is a `syntax` problem at the document, where the
-  server names the member it was reading;
-- a map's names that are array indices, `"1"`, are written first, as a
-  JavaScript object orders them;
-- a union's tag that its description leaves out on writing is written;
+  server refuses it, and one the browser would write so is refused.
+- A member given twice is read as the last of them, as `JSON.parse` reads
+  it, where the server refuses it.
+- A URI is held to the browser's `URL`, not to the server's grammar.
+- Text that is not JSON is a `syntax` problem at the document, where the
+  server names the member it was reading.
+- A map's names that are array indices, `"1"`, are written first, as a
+  JavaScript object orders them.
+- A union's tag that its description leaves out on writing is written.
 - `-0` is written `0`, and a number of 17 to 21 digits before its point in
   full, where the server writes it with an exponent: each reads as the
-  same number;
-- the problems are listed in the order the module reads an object's
+  same number.
+- The problems are listed in the order the module reads an object's
   members, its description's, not the document's, so past a place nested
   too deep, where both stop, each lists what it reached.
 

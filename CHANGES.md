@@ -22,7 +22,7 @@
   line and column, a column counted in characters, and `Problem.to_string`
   begins with it, `3:10: quantity: ...`. A value's problem is at its first
   character, a count's or a missing member's at its object's or list's
-  bracket, a name's at its quote; `of_value` and `of_text` give none. Breaking:
+  bracket, a name's at its quote. `of_value` and `of_text` give none. Breaking:
   a `Problem.t` built by hand gains `place`, and a log's line changes.
 - Any JSON keeps a whole number exactly: `Value.t` gains `Int of int64`, which
   a number written with no fraction and no exponent is read as where 64 bits
@@ -47,10 +47,10 @@
   that reads JSON, with the same problems in the same words, each at its line
   and column: rows of descriptions, each with a document in each format, hold
   the two to one verdict. An integer is typed, and `int` refuses one past 63
-  bits; `number` reads an integer where a double is it exactly, as JSON's
-  reader reads digits, and `inf` and `nan`;
-  `instant` and `date` read TOML's dates, never text; a member that may be
-  `None` is one left out; a map's name is text, a date's among them.
+  bits. `number` reads an integer where a double is it exactly, as JSON's
+  reader reads digits, and `inf` and `nan`.
+  `instant` and `date` read TOML's dates, never text. A member that may be
+  `None` is one left out. A map's name is text, a date's among them.
 - `Wiretype.Toml.encode` writes a value by its description as TOML 1.0, which
   every TOML reader reads, and which `Toml.decode` reads back as the value:
   each table under its header, a list of objects as an array of tables, a
@@ -151,12 +151,12 @@
 ## 0.7.0 (2026-11-09)
 
 - `Schema.Melange`: a list's element is named by its place, `<list>_item`,
-  as a dict's values (`_value`) and a tuple's items (`_0`) already were; it
+  as a dict's values (`_value`) and a tuple's items (`_0`) already were. It
   took the list's own name. A component that may be null names what it holds
   `<component>_value`. A component that is a list of objects of no kind, or
   one of them that may be null -- a Spindle route answering a list of them
   -- printed its element under the component's name and no type for the
-  component, so the module did not compile; a list of such objects inside
+  component, so the module did not compile. A list of such objects inside
   another prints its element under the new name, `order_lines` as
   `order_lines_item`.
 
@@ -192,10 +192,10 @@
   from the same walk as JSON Schema and Zod: a type per component and the
   functions that read and write it, over `Js.Json`, `Js.Date` and
   `Js.Dict` alone, each listing every problem at its place with the
-  server's codes and sentences. A number is a `float`; an integer an `int`
-  where its bounds lie within 32 bits and otherwise a whole `float`,
-  refused past 2^53 as `z.int()` refuses it; an enum and a union by tag are
-  variants; a list an `array`; an instant, a duration and a UUID the
+  server's codes and sentences. A number is a `float`. An integer is an
+  `int` where its bounds lie within 32 bits and otherwise a whole `float`,
+  refused past 2^53 as `z.int()` refuses it. An enum and a union by tag are
+  variants. A list is an `array`. An instant, a duration and a UUID are the
   module's own abstract types. The browser is the looser in four places, by
   design -- a whole number past 2^53, a member given twice, nesting, and a
   URI, held to the browser's `URL` -- and the kinds' rows and a file of
@@ -268,7 +268,7 @@
   `Lazy.Undefined` and `decode` and `encode` raised it. A recursive type
   with parameters, `'a tree`, is built a level at a time as it is first
   read, so four domains reading one at once raised it at every level
-  none had reached yet; the 0.4.0 fix built only those with none. A
+  none had reached yet. The 0.4.0 fix built only those with none. A
   hand-written `rec'` need no longer be forced before it is shared.
 
 ## 0.4.0 (2026-10-13)
@@ -319,7 +319,7 @@
   nanoseconds or about 584 years, is refused as `malformed`, where one up
   to a hundred thousand years was read.
 - The `wiretype` package depends on `ptime` and `mtime`, where it
-  depended on nothing; both depend on nothing themselves.
+  depended on nothing. Both depend on nothing themselves.
 - The deriver describes a `Ptime.t` as `Wiretype.instant`, and an
   `Mtime.Span.t` or an `Mtime.span` as `Wiretype.duration`, where the
   derived code failed to compile on an unbound `Ptime.json`, and refuses
@@ -341,7 +341,7 @@
 - Breaking: the deriver reads a type written by its stdlib module's name -- `String.t`,
   `'a List.t`, `Stdlib.Int64.t` -- as its short name, bounds and an
   option's member alike, where the derived code failed to compile on an
-  unbound `String.json`; `Stdlib.Int32.t` and its kin are refused as
+  unbound `String.json`. `Stdlib.Int32.t` and its kin are refused as
   `int32` is. A module of the user's own named `String` is read as the
   stdlib's: describe its type with `[@with String.json]`.
 - Breaking: a value `encode` refuses as `too_deep` is at no more than the
@@ -354,7 +354,7 @@
   written, saying what to write instead, where the derived code failed
   to compile on an unbound `int32_json` or `Int32.json`.
 - Breaking: `decode` lists at most a hundred problems, or as many as a new
-  `?max_problems` says; past it, reading stops and the list ends with one
+  `?max_problems` says. Past it, reading stops and the list ends with one
   problem of a new code, `too_many_problems` (`Problem.Too_many_problems`,
   which a match on `Problem.code` wants a case for), at the document. A
   body of a megabyte of wrong items was a quarter of a million problems.
@@ -377,13 +377,13 @@
   were: JSON Schema's `description` on its subschema, and Zod's comment
   on the declaration or member it stands for. A derived enum's or
   union's doc comment is so too. `Schema.t` has a new constructor,
-  `Described`, which wraps a shape with its doc; a match on `Schema.t`
+  `Described`, which wraps a shape with its doc. A match on `Schema.t`
   wants a case for it. A member's doc wins over its shape's on its
   property, which held two `description`s where the member's shape was an
   object with a doc and no kind. The ready-made kinds print no doc of
   their own, since their `format` says what they are.
 - Breaking: OCaml 5.5 or later is required. The opam files asked for 5.4,
-  which CI tested and nothing else did; every switch the code is written
+  which CI tested and nothing else did. Every switch the code is written
   in is 5.5.
 - Breaking: an `int` or `int64` written with a fraction or an exponent is
   whole where its digits are, never where the double it rounds to is:
@@ -428,7 +428,7 @@
 
 - Breaking: text that is not JSON, or nested past the limit, is refused
   with that one problem alone. A plain object or list also reported the
-  problems it had found before it and a union never did; now every
+  problems it had found before it and a union never did. Now every
   description answers as a parse before the reading would. A value that is
   not JSON is no longer also said to be the wrong sort, guessed from its
   first byte: `nope` as "not null".
@@ -444,20 +444,21 @@
   (`items["a.b"]`), so a problem is one line for a log whatever a document
   names its members, and two paths are never spelt alike.
 - Breaking: `encode` refuses, as `unspellable`, a float that is not finite,
-  which it wrote `null` though `number` reads no `null`; a value an enum has
-  no word for; and a case its union does not list. `Object.finish` raises
+  which it wrote `null` though `number` reads no `null`. It refuses a value
+  an enum has no word for and a case its union does not list.
+  `Object.finish` raises
   where an
   object that is read has a member or a tag with `omit` and no `absent`,
   which it wrote by leaving out and read as required.
 - Breaking: the schemas say what the reader means or report that they
   cannot. A value of several sorts that nothing reads is reported loose,
-  where it was printed as `null`; an integer's bound past 2^53 is left out and reported loose, where
-  it was rounded; a UUID of one version has its `pattern` in JSON Schema; a
-  member named `__proto__` is a computed key in zod, where it set the
-  prototype.
+  where it was printed as `null`. An integer's bound past 2^53 is left out
+  and reported loose, where it was rounded. A UUID of one version has its
+  `pattern` in JSON Schema. A member named `__proto__` is a computed key in
+  zod, where it set the prototype.
 - Breaking: `number_bounded` raises for a bound no number meets --
   `~max:neg_infinity`, or NaN -- and takes one every number meets,
-  `~max:infinity`, as none; each was printed as `null`.
+  `~max:infinity`, as none. Each was printed as `null`.
 - Breaking: two descriptions under one kind that differ only in a doc, an
   example or `deprecated` are a `kind_shared` error, where the second was
   dropped.
@@ -472,19 +473,19 @@
   derived code that did not compile, or used the wrong description.
 - Breaking: `ppx_wiretype` refuses an attribute spelt `[@wiretype.x]` for
   no attribute it has, one of its attributes where it does not read it, and
-  `[@@tag]` on a type that is no union, each of which it ignored; and
-  `[@above]` or `[@below]` on an `int` with what to write instead. Its
+  `[@@tag]` on a type that is no union, each of which it ignored. It
+  refuses `[@above]` or `[@below]` on an `int` with what to write instead. Its
   refusals say what to write, and two constructors written alike are
   refused at the second. `[@above]` and `[@below]` are in its `.mli`.
-- A union's object is read in time linear in its members; each was said
+- A union's object is read in time linear in its members. Each was said
   again with every problem found before it, so 40,000 members took 23
   seconds.
 - `uri` refuses an `xn--` label longer than DNS's 63 octets before
   decoding it, since decoding one takes time growing with the square of
   its length.
-- Breaking: `decode`'s `max_depth` is taken to 10,000 at most, past which the reader's
-  own recursion could overflow the stack; and `name` names a description of
-  itself, where it overflowed the stack.
+- Breaking: `decode`'s `max_depth` is taken to 10,000 at most, past which
+  the reader's own recursion could overflow the stack. `name` names a
+  description of itself, where it overflowed the stack.
 - Breaking: `ipv6` refuses a dotted IPv4 address anywhere but at the end, as in
   `1.2.3.4::`, and `uri` refuses a `file:` URI with userinfo, a port or a
   host that is no domain or address, and an empty host after userinfo or
@@ -499,7 +500,7 @@ First release.
   of several JSON sorts, kinds over another description, any JSON, and
   descriptions of themselves.
 - Reading in one pass, with every problem found at its path as a code and
-  a sentence; a member given twice, anywhere in a document, is refused.
+  a sentence. A member given twice, anywhere in a document, is refused.
 - Writing minified, with each double in its fewest digits, refusing what
   reading would: text that is not UTF-8, a member given twice, nesting
   past 512.
@@ -515,4 +516,4 @@ First release.
   as attributes, writing only the public combinators and refusing at
   compile time, at its place, every type it cannot describe.
 - A description that can mean nothing raises `Invalid_argument` where it
-  is built, when the program starts; nothing else raises.
+  is built, when the program starts. Nothing else raises.

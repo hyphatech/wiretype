@@ -58,7 +58,7 @@ since each case refines `a`: an `Int` is an `int Shape.t`, a `List` an
 | `Rec lazy_t` | a description of itself |
 
 `about` is what a description is called -- a component's name, where it is
-an object -- and what it is, for whoever documents it; both are empty when
+an object -- and what it is, for whoever documents it. Both are empty when
 it has neither. Each object `Object.finish` makes has an `about` of its
 own, and the schema and the writer tell objects apart by it.
 
@@ -77,7 +77,7 @@ read, written or walked, by whichever domain reaches it first, while
 another then waits. A lazy forced outside the library is forced as OCaml
 forces it: forced from two domains at once, one is told `Lazy.Undefined`.
 A description of itself holds itself, so a walk that descends into every
-`Rec` it meets can go round for ever; the walk above stops at one.
+`Rec` it meets can go round for ever. The walk above stops at one.
 
 ## Building one directly
 

@@ -30,11 +30,11 @@ stages = 2
 ## TOML onto a description
 
 A document is a table, so it is read by a description of an object, a map
-or any value; any other is refused at the start of the document. A table is
+or any value. Any other is refused at the start of the document. A table is
 an object or a map, and an array, an array of tables among them, a list or
 a tuple. What TOML says beside JSON is read as TOML means it:
 
-- **An integer is typed.** TOML writes one in 64 bits; `int` refuses one
+- **An integer is typed.** TOML writes one in 64 bits. `int` refuses one
   past OCaml's 63 as too large, or too small. A float reads as a whole
   number where JSON's reader would read its digits as one: `80.0` does,
   `80.5` does not.
@@ -44,7 +44,7 @@ a tuple. What TOML says beside JSON is read as TOML means it:
   alike, and an `int64` holds it.
   `inf`, `-inf` and `nan`, which TOML writes, read as they are.
 - **A date is a value of its own.** `instant` reads an offset date-time and
-  `date` a local date, never text, and `string` never a date; any value
+  `date` a local date, never text, and `string` never a date. Any value
   keeps each as it is, a `Date_time`, a `Date` or a `Time`.
 - **Nothing is null.** A member that may be `None` is one left out, and a
   `nullable` value that is there is that value.
@@ -62,7 +62,7 @@ document in each format that must be read alike.
 Each problem is at its place: a value's at the value, a member's name at
 its key, and what an object or a list says of itself -- a member missing,
 a count past its bound -- where the table is first given, its header's name
-or its brace, or the array's bracket; the document's own at its start.
+or its brace, or the array's bracket. The document's own is at its start.
 
 ```text
 2:10: stages: This must be at most 8. (too_large)
@@ -77,23 +77,23 @@ or its brace, or the array's bracket; the document's own at its start.
 | `too_large`, `too_small` | an integer past 64 bits, which TOML says is an error, or a float past a double |
 
 and every code a description's own problems have, as for JSON. A key given
-twice is at that key, and a table given twice at its name in the header;
-every such problem is listed, with the rest of the document read.
+twice is at that key, and a table given twice at its name in the header.
+Every such problem is listed, with the rest of the document read.
 `max_depth` is how deep the document may nest, counted as JSON's reader
 counts it: the document's own table is one level, as JSON's top object is,
 and each table and array inside it one more, whether a header, a dotted key
-or brackets make it, so a limit of 0 reads no document; 512 unless given and
-never more than 10,000. `max_problems` is JSON's too.
+or brackets make it, so a limit of 0 reads no document. It is 512 unless
+given and never more than 10,000. `max_problems` is JSON's too.
 
 ## Writing
 
 `encode` writes a table's own members first, a line each, then each table
-inside it under its header, whatever order its members were declared in; a
+inside it under its header, whatever order its members were declared in. A
 table that holds only tables is left to their headers. A list of objects is
 an array of tables, and any other list an array on one line, an object
 inside it an inline table. A float is written as one, `1.0` and never `1`,
-`inf` and `nan` among them; an instant is an offset date-time and a date a
-local date, never text; a key is bare where TOML allows one.
+`inf` and `nan` among them. An instant is an offset date-time and a date a
+local date, never text. A key is bare where TOML allows one.
 
 ```text
 host = "a"
@@ -148,23 +148,23 @@ workers = 4
   spelt: `port = 0x50` stays while the port is 80, and `budget = 20` while
   the budget is 20.0.
 - **A changed value is replaced in place**: its key, the spaces around `=`
-  and a comment after it stay, under a dotted key too; an inline table or an
+  and a comment after it stay, under a dotted key too. An inline table or an
   array is replaced whole.
 - **A member the value no longer has is removed with its lines**, and with
   the comment lines right above it with no blank line between, which said
   what it was. A table goes with its header, its lines and every table
-  inside it; the comment above the next header stays.
+  inside it. The comment above the next header stays.
 - **A member set back to its default leaves the file**, as `port` does
   above, and a new one at its default is not added.
 - **A new member goes after its table's last**, indented and spaced as that
-  one is, as `workers` does above; under a table of dotted keys it is a
+  one is, as `workers` does above. Under a table of dotted keys it is a
   dotted key too. A new table goes after its table's last, under its own
   header -- under a table of dotted keys, as an inline table on a dotted
   line -- and the document's own lines before its first header.
 - **An array of tables is matched element by element**: an element added
   goes after the last, one removed is removed whole.
 - **A member the description does not declare stays**, since the file is
-  the person's; in a map or any value, every member is the value's, and
+  the person's. In a map or any value, every member is the value's, and
   another case's member is its union's.
 
 A line added ends as the document's lines do, CR LF too. What the value

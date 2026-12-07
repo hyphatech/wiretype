@@ -26,8 +26,8 @@ The quick start's line, by hand:
 
 `Object.map` takes the function that builds the value, and each
 `Object.mem` gives it one argument, in order. `~enc` is how the member is
-found in a value; an object whose members have no `~enc` only reads.
-`~kind` names the object, and makes it a component of a schema; `~doc` is
+found in a value. An object whose members have no `~enc` only reads.
+`~kind` names the object, and makes it a component of a schema. `~doc` is
 what it is, for whoever reads the schema.
 
 A member is one of:
@@ -73,7 +73,7 @@ words are in the schema, exactly:
 
 - `J.list` is a JSON array of one description, with an optional count.
 - `J.tuple2`, `J.tuple3` and `J.tuple4` are arrays of exactly that many
-  items, each read by its own description; `J.Tuple` builds one of any
+  items, each read by its own description. `J.Tuple` builds one of any
   length as an object is built, a function and each item it takes.
 - `J.dict` is a JSON object read as a map: every member, in the document's
   order, its name read by `~key` as the JSON string it is written as --
@@ -89,7 +89,7 @@ decides which case's members the rest are:
 <Code code={figure} lang="ocaml" title="figure.ml" />
 
 `Object.Case.map tag object ~dec` is the case `tag` stands for, whose
-members are `object`'s; without `~dec` it is written and never read.
+members are `object`'s. Without `~dec` it is written and never read.
 `~enc_case` gives the case of a value, and the tag is written first. An
 object has at most one union, since the tag is read before the members it
 decides. `~absent` is the tag of a value that has none.
@@ -110,7 +110,7 @@ another description. `~parse`'s `Error` is a sentence for a person, and a
 <Code code={orderNumber} lang="ocaml" title="order_number.ml" />
 
 Without `~print`, a kind is only read. `J.map` is a plain change of type,
-`~parse` from what the inner description reads and `~print` back; a
+`~parse` from what the inner description reads and `~print` back. A
 direction left out is one the description is never used in, and a `parse`
 that can fail is a kind's. `~format` gives a kind a schema's format, from
 `Shape.format`.

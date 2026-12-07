@@ -56,10 +56,10 @@ body.items[2].count required
 A problem is `{ at; place; code; message }`. `place` is where the text has
 it: its byte, `offset`, for a program, and its `line` and `column` from 1,
 for a person, a column counted in characters as an editor counts them. A
-value's problem is at its first character; one of how many items or members
-a list or an object has, or of a member it lacks, at its opening bracket; one
-of a member's name -- unknown, given twice, a map's key -- at the name's
-quote. `of_value` and `of_text` read no text a person wrote, so their
+value's problem is at its first character. One of how many items or members
+a list or an object has, or of a member it lacks, is at its opening bracket.
+One of a member's name -- unknown, given twice, a map's key -- is at the
+name's quote. `of_value` and `of_text` read no text a person wrote, so their
 problems have no place, and nor has `too_many_problems`, which is of the
 whole.
 
@@ -69,7 +69,8 @@ name that is wrong as `scores.purple[name]`. A member's name that is empty,
 or holds anything but letters, digits, `_`, `-`, `$` and non-ASCII text, is
 written quoted as JSON -- `items["a.b"]` -- so a path is one line, and two
 are never spelt alike. `Problem.to_string` is one line for a log: the place,
-where, the sentence, the code; `Problem.list_to_string` is every problem, as one line.
+where, the sentence, the code. `Problem.list_to_string` is every problem, as
+one line.
 
 ## The codes
 
@@ -92,7 +93,7 @@ where, the sentence, the code; `Problem.list_to_string` is every problem, as one
 | `malformed` | a value of the right sort that its description still refuses: a string a kind cannot read, or anything where the description reads nothing |
 | `too_many_problems` | more than the limit: the last of the list |
 
-A problem's code is behaviour, and changing one is a breaking change; its
+A problem's code is behaviour, and changing one is a breaking change. Its
 sentence is wording.
 
 ## The limits
@@ -164,7 +165,7 @@ whole number it is. A number that overflows a double is too large.
 ## Absent and `null`, said once
 
 `opt_mem`, and an `option` field, read an absent member and `null` alike as
-`None`, since clients write both for "nothing"; `mem ~absent`, and
+`None`, since clients write both for "nothing". `mem ~absent`, and
 `[@default e]`, give a default. A read-only member is the server's, never
 read: a request that sends one back has it skipped, and it reads as its
 default.
@@ -222,12 +223,12 @@ let () =
 
 `Wiretype.Value.shape` reads any JSON as a `Value.t`, what reads what nobody
 described. A whole number 64 bits hold -- no fraction, no exponent -- is an
-`Int`, read from its digits, so none is lost past 2^53; any other number is a
+`Int`, read from its digits, so none is lost past 2^53. Any other number is a
 `Number`, a double, as I-JSON's are, and so is `-0`. `Value.equal` holds
 `Int 1L` and `Number 1.` equal, one number written two ways. An object's
 members are in the order the document has them. A `Date_time`, a `Date` and
 a `Time` are what a format with dates reads, each part kept, built only as
-dates and times the calendar and the clock have; JSON writes each as its
+dates and times the calendar and the clock have. JSON writes each as its
 RFC 3339 text, which `instant` and `date` read. `Value.find` is the member
 of a name:
 

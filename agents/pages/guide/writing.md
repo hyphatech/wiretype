@@ -11,7 +11,7 @@ val encode : ?indent:int -> 'a t -> 'a -> (string, Unwritable.t) result
 
 With `~indent:2`, for a file a person reads, each member and item is on a line
 of its own, two spaces deeper than the line it is in, and a name is followed
-by `": "`; an empty list or object stays `[]` or `{}`. The text means what the
+by `": "`. An empty list or object stays `[]` or `{}`. The text means what the
 minified one means.
 
 ## What it writes
@@ -63,7 +63,7 @@ OpenAPI's `readOnly` and `writeOnly` say:
 - A **write-only** member -- a password -- is the client's. It is never
   written, and is in no answer's schema.
 
-By hand, `Object.mem ~access:Read_only` or `~access:Write_only`; derived,
+By hand, `Object.mem ~access:Read_only` or `~access:Write_only`. Derived,
 `[@read_only]` or `[@write_only]`. Above, `password` is not written.
 
 ## What it reads, it writes

@@ -4,7 +4,7 @@ Read and write JSON Lines, each line on its own, so a torn line hides no other.
 
 A journal, a log or a stream of records is JSON Lines: one JSON value a
 line. `Wiretype.Json.decode_lines` reads each line on its own by one
-description, so a line torn as it was written, or wrong, hides no other;
+description, so a line torn as it was written, or wrong, hides no other.
 `Wiretype.Json.encode_line` writes one value and its newline.
 
 ```ocaml
@@ -49,7 +49,7 @@ let () =
 
 There is an answer for each line that holds a value, in order: the value,
 or that line's problems, found as `decode` finds a document's. A line ends
-at LF, and CR LF ends one too; the last line needs no newline. A line of
+at LF, and CR LF ends one too. The last line needs no newline. A line of
 nothing but spaces holds no value and is skipped, as ndjson allows.
 
 Each problem's place is in the whole text: its line, its column, and its

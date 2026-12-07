@@ -9,12 +9,12 @@ function says what it does, what it refuses and when it raises.
 ## The packages
 
 The two are released together, at one version. A `dune` file names a
-library as it is installed (`ppx_wiretype`); OCaml code names it as a
+library as it is installed (`ppx_wiretype`). OCaml code names it as a
 module (`Wiretype`).
 
 | Package | Libraries | What it is |
 |---|---|---|
-| `wiretype` | `wiretype` | descriptions: reading, writing, bounds, kinds, schemas; links Ptime, Mtime and Uuidm alone |
+| `wiretype` | `wiretype` | descriptions: reading, writing, bounds, kinds, schemas. Links Ptime, Mtime and Uuidm alone |
 | `ppx_wiretype` | `ppx_wiretype` | `[@@deriving wiretype]`, which writes a type's description |
 
 ## wiretype

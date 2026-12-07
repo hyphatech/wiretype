@@ -21,22 +21,39 @@ Strict, light and derived from your types. Built for JSON Schema, Zod and Melang
 
 ## Performance
 
-MB a second, on an Apple M4 Pro with OCaml 5.5.2, the median of 10
-processes; every figure, with what each library allocates, is on
-[Performance](https://hyphatech.github.io/wiretype/guide/performance/).
+In MB per second, higher is faster, measured with `make bench` on an Apple M4
+Pro. [Performance](https://hyphatech.github.io/wiretype/guide/performance/)
+has every figure, with memory use.
 
-| JSON | wiretype | yojson | jsont |
+Reading JSON into a type:
+
+| Document | wiretype | yojson | jsont |
 |---|--:|--:|--:|
-| read into a type, 50 records | 291 | 122 | 94 |
-| written from a type, 50 records | 445 | 322 | 125 |
-| read as a tree, 300 posts | 188 | 150 | 124 |
+| API answer, 50 records | 291 | 122 | 94 |
+| Timeline, 300 posts | 264 | 136 | 124 |
+| Map, 20 polygons | 150 | 83 | 128 |
 
-| TOML | wiretype | toml |
+Writing JSON from a type:
+
+| Document | wiretype | yojson | jsont |
+|---|--:|--:|--:|
+| API answer, 50 records | 445 | 322 | 125 |
+| Timeline, 300 posts | 369 | 305 | 225 |
+| Map, 20 polygons | 122 | 35 | 73 |
+
+Parsing TOML:
+
+| Document | wiretype | toml |
 |---|--:|--:|
-| parsed, a manifest of 40 dependencies | 90 | 56 |
-| written, the same manifest | 203 | 66 |
+| Manifest, 40 dependencies | 90 | 56 |
+| API answer, 2000 records | 43 | 23 |
 
-`make bench` measures it again, on your machine.
+Writing TOML:
+
+| Document | wiretype | toml |
+|---|--:|--:|
+| Manifest, 40 dependencies | 203 | 66 |
+| API answer, 2000 records | 97 | 52 |
 
 ## Install
 

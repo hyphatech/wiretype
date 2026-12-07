@@ -23,7 +23,7 @@ let scores = J.dict ~min_properties:1 ~key:J.string ~value:J.int ()
 | Description | Bounds |
 |---|---|
 | `int_bounded`, `int64_bounded` | `~min`, `~max`, `~multiple_of` |
-| `number_bounded` | `~min` and `~max`, at least and at most; `~above` and `~below`, greater and less than; `~multiple_of` |
+| `number_bounded` | `~min` and `~max`, at least and at most. `~above` and `~below`, greater and less than. `~multiple_of` |
 | `string_bounded` | `~min_length`, `~max_length` |
 | `list` | `~min_items`, `~max_items` |
 | `dict` | `~min_properties`, `~max_properties` |
