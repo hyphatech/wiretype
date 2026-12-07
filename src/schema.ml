@@ -218,7 +218,8 @@ let exactly ctx at to_float of_float equal = function
   | None -> None
   | Some n ->
       let f = to_float n in
-      if Float.abs f <= 0x1p53 && equal (of_float f) n then Some f
+      if Float.compare (Float.abs f) 0x1p53 <= 0 && equal (of_float f) n then
+        Some f
       else (
         report ctx at "a bound past 2^53, which a double holds only roughly";
         None)
@@ -383,7 +384,7 @@ let rec walk_at_depth : type a. ctx -> dir -> string -> int -> a S.t -> t =
       described about (formatted (walk_at_depth ctx dir at depth m.inner))
   | S.Value ->
       report ctx at
-        "any JSON (Wiretype.Value.json), which says nothing of its shape";
+        "any JSON (Wiretype.Value.shape), which says nothing of its shape";
       Any
   | S.Rec l ->
       if depth >= max_depth then (
@@ -544,7 +545,7 @@ and object_ : type o. ctx -> dir -> string -> int -> S.about -> o S.obj -> t =
       &&
       match (d, dir) with
       | Decode, Decode | Encode, Encode -> true
-      | _ -> false
+      | Decode, Encode | Encode, Decode -> false
     in
     if
       List.exists (String.equal name) ctx.walking
@@ -763,7 +764,8 @@ module Json_schema = struct
     let root =
       match of_t root with
       | Value.Object members -> members
-      | Value.Null | Value.Bool _ | Value.Number _ | Value.String _
+      | Value.Null | Value.Bool _ | Value.Int _ | Value.Number _
+      | Value.String _ | Value.Date_time _ | Value.Date _ | Value.Time _
       | Value.Array _ ->
           []
     in
@@ -1043,6 +1045,7 @@ module Melange = struct
       "do";
       "done";
       "downto";
+      "effect";
       "else";
       "end";
       "exception";
@@ -1095,13 +1098,17 @@ module Melange = struct
   let is_upper c = match c with 'A' .. 'Z' -> true | _ -> false
   let is_digit c = match c with '0' .. '9' -> true | _ -> false
 
-  (* Each run of characters an identifier cannot hold as one [_]. *)
+  (* Each run of characters an identifier cannot hold as one [_]; a quote is
+     one only after its first character. *)
   let cleaned s =
     let b = Buffer.create (String.length s) in
     let gap = ref false in
     String.iter
       (fun c ->
-        if is_lower c || is_upper c || is_digit c || Char.equal c '\'' then (
+        if
+          is_lower c || is_upper c || is_digit c
+          || (Char.equal c '\'' && Buffer.length b > 0)
+        then (
           if !gap && Buffer.length b > 0 then Buffer.add_char b '_';
           gap := false;
           Buffer.add_char b c)
@@ -1127,7 +1134,7 @@ module Melange = struct
 
   let lower_name s =
     let s = snake (cleaned s) in
-    let s = if String.equal s "" then "_" else s in
+    let s = if String.equal s "" then "empty" else s in
     let s = if is_digit s.[0] then "_" ^ s else s in
     if List.mem s keywords then s ^ "_" else s
 
@@ -1162,19 +1169,30 @@ module Melange = struct
     in
     go 0
 
-  (* A string as Melange reads one for JavaScript, by a delimiter the text
-     does not hold. *)
+  (* A string as Melange reads one for JavaScript, which it does between
+     [{js|] and [|js}] alone: text that holds [|js}] is joined from pieces
+     split inside each. *)
   let lit s =
-    let rec pick i =
-      let d = if i = 0 then "js" else Printf.sprintf "j%d" i in
-      if contains ~sub:("|" ^ d ^ "}") s then pick (i + 1) else d
-    in
-    let d = pick 0 in
-    "{" ^ d ^ "|" ^ s ^ "|" ^ d ^ "}"
+    let quoted p = "{js|" ^ p ^ "|js}" in
+    if not (contains ~sub:"|js}" s) then quoted s
+    else
+      let rec pieces from i acc =
+        if i + 4 > String.length s then
+          List.rev (String.sub s from (String.length s - from) :: acc)
+        else if String.equal (String.sub s i 4) "|js}" then
+          pieces (i + 2) (i + 4) (String.sub s from (i + 2 - from) :: acc)
+        else pieces from (i + 1) acc
+      in
+      "(" ^ String.concat " ^ " (List.map quoted (pieces 0 0 [])) ^ ")"
 
+  (* A double as OCaml reads one: a whole number takes a point, where its
+     spelling has neither a point nor an exponent. *)
   let float_lit f =
     let s = Value.to_string (Value.Number f) in
-    "(" ^ (if Float.is_integer f then s ^ "." else s) ^ ")"
+    "("
+    ^ (if String.exists (fun c -> Char.equal c '.' || Char.equal c 'e') s then s
+       else s ^ ".")
+    ^ ")"
 
   let int_lit n = Printf.sprintf "(%d)" n
 
@@ -1189,19 +1207,26 @@ module Melange = struct
   (* Both bounds within 32 bits, which Melange's int holds. *)
   let fits_int (b : Number.t) =
     match (b.min, b.max) with
-    | Some lo, Some hi -> lo >= -2147483648. && hi <= 2147483647.
+    | Some lo, Some hi ->
+        Float.compare lo (-2147483648.) >= 0
+        && Float.compare hi 2147483647. <= 0
     | _ -> false
 
-  (* A comment's text may not close it. *)
+  (* OCaml reads a string, a quoted string and a comment inside a comment,
+     so a doc that holds what opens or closes one is held whole in a quoted
+     string, which ends only at its own delimiter. *)
   let comment doc =
-    let b = Buffer.create (String.length doc) in
-    String.iteri
-      (fun i c ->
-        if Char.equal c ')' && i > 0 && Char.equal doc.[i - 1] '*' then
-          Buffer.add_string b " )"
-        else Buffer.add_char b c)
-      doc;
-    "(* " ^ Buffer.contents b ^ " *)"
+    if
+      not
+        (String.exists (fun c -> Char.equal c '"' || Char.equal c '{') doc
+        || contains ~sub:"(*" doc || contains ~sub:"*)" doc)
+    then "(* " ^ doc ^ " *)"
+    else
+      let rec pick d =
+        if contains ~sub:("|" ^ d ^ "}") doc then pick (d ^ "_") else d
+      in
+      let d = pick "doc" in
+      "(* {" ^ d ^ "|" ^ doc ^ "|" ^ d ^ "} *)"
 
   (* [t option] and [t array], with [t] in parentheses where it has
      structure of its own. *)
@@ -1260,12 +1285,12 @@ module Melange = struct
     | `Any -> "Any"
 
   let sort_words = function
-    | `Boolean -> "true or false"
-    | `Number -> "a number"
-    | `String -> "text"
-    | `Array -> "a list"
-    | `Object -> "an object"
-    | `Null -> "null"
+    | `Boolean -> Sentence.sort Bool
+    | `Number -> Sentence.sort Number
+    | `String -> Sentence.sort Text
+    | `Array -> Sentence.sort List
+    | `Object -> Sentence.sort Object
+    | `Null -> Sentence.sort Null
     | `Any -> "anything"
 
   let sort_pattern = function
@@ -1308,6 +1333,7 @@ module Melange = struct
         let args =
           int_arg "min" (Option.map Float.to_int b.min)
           ^ int_arg "max" (Option.map Float.to_int b.max)
+          ^ float_arg "above" b.above ^ float_arg "below" b.below
           ^ int_arg "multiple_of" (Option.map Float.to_int b.multiple_of)
         in
         {
@@ -1318,6 +1344,7 @@ module Melange = struct
     | Integer b ->
         let args =
           float_arg "min" b.min ^ float_arg "max" b.max
+          ^ float_arg "above" b.above ^ float_arg "below" b.below
           ^ float_arg "multiple_of" b.multiple_of
         in
         {
@@ -1396,9 +1423,8 @@ module Melange = struct
         {
           ty = "unit";
           read =
-            "(fun ctx path j -> Option.map (fun _ -> ()) (Wire.tuple 0 ctx \
-             path j))";
-          write = "(fun _ _ () -> Wire.w_tuple [||])";
+            "(fun ctx path j -> Wire.tuple 0 ctx path j (fun _ -> Some ()))";
+          write = "(fun ctx path () -> Wire.w_tuple ctx path (fun () -> [||]))";
         }
     | Tuple ts ->
         let items =
@@ -1419,9 +1445,8 @@ module Melange = struct
                 String.concat " * " (List.map (fun p -> paren p.ty) items));
           read =
             Printf.sprintf
-              "(fun ctx path j -> match Wire.tuple %d ctx path j with | None \
-               -> None | Some items -> %smatch %s with | %s -> Some %s | _ -> \
-               None)"
+              "(fun ctx path j -> Wire.tuple %d ctx path j (fun items -> \
+               %smatch %s with | %s -> Some %s | _ -> None))"
               n
               (String.concat ""
                  (List.mapi
@@ -1435,7 +1460,8 @@ module Melange = struct
               (tuple (List.map (fun v -> "Some " ^ v) vars))
               (tuple vars);
           write =
-            Printf.sprintf "(fun ctx path %s -> Wire.w_tuple [|%s|])"
+            Printf.sprintf
+              "(fun ctx path %s -> Wire.w_tuple ctx path (fun () -> [|%s|]))"
               (tuple vars)
               (String.concat "; "
                  (List.mapi
@@ -1453,7 +1479,9 @@ module Melange = struct
         in
         {
           ty = Printf.sprintf "(%s * %s) array" key.ty value.ty;
-          read = Printf.sprintf "(Wire.dict%s %s %s)" counts key.read value.read;
+          read =
+            Printf.sprintf "(Wire.dict%s %s %s %s)" counts key.read key.write
+              value.read;
           write =
             Printf.sprintf "(Wire.w_dict%s %s %s)" counts key.write value.write;
         }
@@ -1490,24 +1518,44 @@ module Melange = struct
         in
         let is_any = function `Any -> true | _ -> false in
         let known = List.filter (fun (s, _, _) -> not (is_any s)) arms in
-        let arm (s, c, p) =
+        let read (_, c, p) =
           Printf.sprintf
-            " | %s -> Option.map (fun x -> (%s x : %s)) (%s ctx path j)"
-            (sort_pattern s) c tname p.read
+            "(fun ctx path j -> Option.map (fun x -> (%s x : %s)) (%s ctx path \
+             j))"
+            c tname p.read
+        in
+        (* Alternatives of one sort, which a schema built by hand may hold,
+           are one arm: the first of them that reads the value. *)
+        let same a b = String.equal (sort_ctor a) (sort_ctor b) in
+        let sorts =
+          List.fold_left
+            (fun sorts (s, _, _) ->
+              if List.exists (same s) sorts then sorts else s :: sorts)
+            [] known
+          |> List.rev
+        in
+        let arm s =
+          match List.filter (fun (s', _, _) -> same s' s) known with
+          | [ a ] ->
+              Printf.sprintf " | %s -> %s ctx path j" (sort_pattern s) (read a)
+          | several ->
+              Printf.sprintf " | %s -> Wire.first [%s] ctx path j"
+                (sort_pattern s)
+                (String.concat "; " (List.map read several))
         in
         let last =
           match List.find_opt (fun (s, _, _) -> is_any s) arms with
-          | Some a -> arm a
+          | Some a -> " | _ -> " ^ read a ^ " ctx path j"
           | None ->
               Printf.sprintf " | _ -> Wire.mismatch ctx path %s j"
-                (lit (either (List.map (fun (s, _, _) -> sort_words s) known)))
+                (lit (either (List.map sort_words sorts)))
         in
         {
           ty = tname;
           read =
             Printf.sprintf
               "(fun ctx path j -> match Js.Json.classify j with%s%s)"
-              (String.concat "" (List.map arm known))
+              (String.concat "" (List.map arm sorts))
               last;
           write =
             Printf.sprintf "(fun ctx path (v : %s) -> match v with%s)" tname
@@ -1519,6 +1567,21 @@ module Melange = struct
         }
     | Tagged { tag; absent; cases } ->
         let taken = ref [] in
+        (* A tag as the browser holds it, compared by its value, never its
+           spelling, which JavaScript's may not be. *)
+        let json value =
+          match value with
+          | Value.String s -> "(Js.Json.string " ^ lit s ^ ")"
+          | Value.Number f -> "(Js.Json.number " ^ float_lit f ^ ")"
+          (* The browser's numbers are doubles, as its reader's are. *)
+          | Value.Int n ->
+              "(Js.Json.number " ^ float_lit (Int64.to_float n) ^ ")"
+          | Value.Bool b -> Printf.sprintf "(Js.Json.boolean %b)" b
+          | Value.Null -> "Js.Json.null"
+          | Value.Date_time _ | Value.Date _ | Value.Time _ | Value.Array _
+          | Value.Object _ ->
+              "(Js.Json.parseExn " ^ lit (Value.to_string value) ^ ")"
+        in
         let cases =
           List.map
             (fun (value, o) ->
@@ -1527,15 +1590,7 @@ module Melange = struct
               in
               let ctor = fresh taken (upper_name word) in
               let text = Value.to_string value in
-              let json =
-                match value with
-                | Value.String s -> "Js.Json.string " ^ lit s
-                | Value.Number f -> "Js.Json.number " ^ float_lit f
-                | Value.Bool b -> Printf.sprintf "Js.Json.boolean %b" b
-                | Value.Null -> "Js.Json.null"
-                | Value.Array _ | Value.Object _ ->
-                    "Js.Json.parseExn " ^ lit text
-              in
+              let json = json value in
               ( ctor,
                 text,
                 json,
@@ -1552,24 +1607,20 @@ module Melange = struct
                   cases))
         in
         let absent_arg =
-          match absent with
-          | None -> "None"
-          | Some v -> "(Some " ^ lit (Value.to_string v) ^ ")"
+          match absent with None -> "None" | Some v -> "(Some " ^ json v ^ ")"
         in
         {
           ty = tname;
           read =
             Printf.sprintf
-              "(fun ctx path j -> match Wire.members ctx path j with | None -> \
-               None | Some o -> (match Wire.tag ctx path o %s ~absent:%s with \
-               | None -> None | Some t -> %sWire.unknown_tag ctx path %s \
-               [%s]))"
+              "(fun ctx path j -> Wire.members ctx path j (fun o -> match \
+               Wire.tag ctx path o %s ~absent:%s with | None -> None | Some t \
+               -> %sWire.unknown_tag ctx path %s [%s]))"
               (lit tag) absent_arg
               (String.concat ""
                  (List.map
-                    (fun (ctor, text, _, m) ->
-                      Printf.sprintf "if String.equal t %s then (%s) else "
-                        (lit text)
+                    (fun (ctor, _, json, m) ->
+                      Printf.sprintf "if Wire.same t %s then (%s) else " json
                         (m.build ~tag:(Some tag) (fun built ->
                              Printf.sprintf "(%s : %s)"
                                (if m.empty then ctor else ctor ^ " " ^ built)
@@ -1584,13 +1635,16 @@ module Melange = struct
                  (List.map
                     (fun (ctor, _, json, m) ->
                       let tag_member =
-                        Printf.sprintf "Some (%s, Some (%s))" (lit tag) json
+                        Printf.sprintf "Some (%s, Some %s)" (lit tag) json
                       in
                       if m.empty then
-                        Printf.sprintf " | %s -> Wire.w_object [|%s|]" ctor
-                          tag_member
+                        Printf.sprintf
+                          " | %s -> Wire.w_object ctx path (fun () -> [|%s|])"
+                          ctor tag_member
                       else
-                        Printf.sprintf " | %s r -> Wire.w_object [|%s; %s|]"
+                        Printf.sprintf
+                          " | %s r -> Wire.w_object ctx path (fun () -> [|%s; \
+                           %s|])"
                           ctor tag_member (m.written "r"))
                     cases));
         }
@@ -1700,11 +1754,10 @@ module Melange = struct
         ty = "unit";
         read =
           Printf.sprintf
-            "(fun ctx path j -> match Wire.members ctx path j with | None -> \
-             None | Some %s -> %sSome ())"
+            "(fun ctx path j -> Wire.members ctx path j (fun %s -> %sSome ()))"
             (if refused then "o" else "_")
             (if refused then "Wire.unknown ctx path o [||]; " else "");
-        write = "(fun _ _ () -> Wire.w_object [||])";
+        write = "(fun ctx path () -> Wire.w_object ctx path (fun () -> [||]))";
       }
     else
       let tname = declare st ~hint ~doc (Printf.sprintf " {%s }" m.fields) in
@@ -1712,13 +1765,14 @@ module Melange = struct
         ty = tname;
         read =
           Printf.sprintf
-            "(fun ctx path j -> match Wire.members ctx path j with | None -> \
-             None | Some o -> %s)"
+            "(fun ctx path j -> Wire.members ctx path j (fun o -> %s))"
             (m.build ~tag:None (fun built ->
                  Printf.sprintf "(%s : %s)" built tname));
         write =
-          Printf.sprintf "(fun ctx path (v : %s) -> Wire.w_object [|%s|])" tname
-            (m.written "v");
+          Printf.sprintf
+            "(fun ctx path (v : %s) -> Wire.w_object ctx path (fun () -> \
+             [|%s|]))"
+            tname (m.written "v");
       }
 
   let components
@@ -1740,7 +1794,9 @@ module Melange = struct
           let rec nullable = function
             | Nullable _ -> true
             | Described d -> nullable d.schema
-            | _ -> false
+            | Any | Null | Boolean | Number _ | Integer _ | String _ | Array _
+            | Tuple _ | Dict _ | Object _ | Ref _ | Union _ | Tagged _ ->
+                false
           in
           let p = node st ~hint:(if nullable s then n ^ "_value" else n) s in
           if not (List.mem n !(st.types)) then st.types := n :: !(st.types);

@@ -9,9 +9,16 @@
  (modules_without_implementation shape)
  (private_modules
   grammar
+  place
+  sentence
   bounds
   decode
   encode
+  writing
+  toml_tree
+  toml_read
+  toml_write
+  toml_edit
   itself
   powers
   idna_data

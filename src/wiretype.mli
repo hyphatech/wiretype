@@ -19,7 +19,7 @@
       |> J.Object.finish
 
     (* Error: quantity is too_large, note is unexpected_type -- every problem *)
-    let read = J.decode line {|{"sku": "A1", "quantity": 120, "note": 7}|}
+    let read = J.Json.decode line {|{"sku": "A1", "quantity": 120, "note": 7}|}
     ]}
 
     {b Reading} is one pass over the text with the description in hand, and
@@ -35,7 +35,7 @@
     back as itself.
 
     {b What a description is} is {!Shape}, public and walked by the decoder, the
-    encoder and {!Schema}, which prints JSON Schema and Zod from it.
+    encoder and {!Schema}, which prints JSON Schema, Zod and Melange from it.
 
     {b A description that can mean nothing} -- such as a bound no number meets,
     a [multiple_of] that is not positive, two values written as one word, a
@@ -53,7 +53,7 @@ module Value : sig
     include Value
   end
 
-  val json : t Shape.t
+  val shape : t Shape.t
   (** Any JSON. It says nothing of its shape, and a schema says so. Its name is
       the one [[@@deriving wiretype]] writes for any [M.t], so a field typed
       [Wiretype.Value.t], or by any alias of it, is described by it. *)
@@ -69,35 +69,109 @@ type 'a t = 'a Shape.t
 
 (** {1 Reading and writing} *)
 
-val decode :
-  ?max_depth:int ->
-  ?max_problems:int ->
-  'a t ->
-  string ->
-  ('a, Problem.t list) result
-(** [max_depth] is how deep the document may nest, 512 unless given and never
-    more than 10,000: [[]] is nested one deep, and a limit of 0 reads a scalar
-    alone, as any below it does. [max_problems] is how many problems are listed,
-    100 unless given: past it, reading stops -- what follows, even text that is
-    not JSON, is not read -- and the list ends with a
-    {!Problem.Too_many_problems}. A limit below 0 is 0. *)
+(** A description read from JSON text and written as it: RFC 8259, with every
+    problem a document has, at its place. *)
+module Json : sig
+  val decode :
+    ?max_depth:int ->
+    ?max_problems:int ->
+    'a t ->
+    string ->
+    ('a, Problem.t list) result
+  (** [max_depth] is how deep the document may nest, 512 unless given and never
+      more than 10,000: [[]] is nested one deep, and a limit of 0 reads a scalar
+      alone, as any below it does. [max_problems] is how many problems are
+      listed, 100 unless given: past it, reading stops -- what follows, even
+      text that is not JSON, is not read -- and the list ends with a
+      {!Problem.Too_many_problems}. A limit below 0 is 0. *)
 
-val encode : 'a t -> 'a -> (string, Unwritable.t) result
-(** [Error] is the first place that could not be written, and why: a description
-    made only to read, a value its kind cannot spell -- a float that is not
-    finite, a value an enum has no word for, a case its union does not have, a
-    [Some] that would be written [null] by a description of itself {!nullable}
-    could not look into, any value of a description that is only itself -- or
-    what would make a document {!decode} refuses: a value outside a bound its
-    description states, said in the words [decode] says it in, text that is not
-    UTF-8, a member or a map's name written twice, nesting past 512. What
-    [encode] writes, [decode] reads. *)
+  val encode : ?indent:int -> 'a t -> 'a -> (string, Unwritable.t) result
+  (** Minified, unless [indent] is given: then each member and item on a line of
+      its own, [indent] spaces deeper than the line it is in, a name followed by
+      [": "], and an empty list or object as [[]] or [{}]; an [indent] below 1
+      is minified, and one above 10 is 10, as JavaScript's [JSON.stringify] has
+      it. The text means the same either way.
+
+      [Error] is the first place that could not be written, and why: a
+      description made only to read, a value its kind cannot spell -- a float
+      that is not finite, a value an enum has no word for, a case its union does
+      not have, a [Some] that would be written [null] by a description of itself
+      {!nullable} could not look into, any value of a description that is only
+      itself -- or what would make a document {!decode} refuses: a value outside
+      a bound its description states, said in the words [decode] says it in,
+      text that is not UTF-8, a member or a map's name written twice, nesting
+      past 512. What [encode] writes, [decode] reads. *)
+
+  val decode_lines :
+    ?max_depth:int ->
+    ?max_problems:int ->
+    'a t ->
+    string ->
+    ('a, Problem.t list) result list
+  (** JSON Lines (jsonlines.org): each line read on its own by the description,
+      as {!decode} reads a document, so one line torn or wrong hides no other.
+      An answer for each line that holds a value, in order; a line of nothing
+      but spaces is skipped. A line ends at LF, and CR LF ends one too. Each
+      problem's place, and the byte its sentence names, are in the whole text;
+      [max_depth] and [max_problems] are for each line.
+
+      Its page, with its examples:
+      [$(opam var wiretype:doc)/pages/guide/json-lines.md]. *)
+
+  val encode_line : 'a t -> 'a -> (string, Unwritable.t) result
+  (** One line of JSON Lines: the value as {!encode} writes it, minified, and a
+      newline. [Error] is what [encode] refuses. *)
+end
+
+(** A description read from TOML 1.1 text, and written as TOML 1.0, which every
+    reader reads. *)
+module Toml : sig
+  val decode :
+    ?max_depth:int ->
+    ?max_problems:int ->
+    'a t ->
+    string ->
+    ('a, Problem.t list) result
+  (** The text read as TOML 1.1, then by the description, as {!Json.decode}
+      reads JSON: the same problems in the same words, each at its place,
+      [max_depth] and [max_problems] as there. The document is a table, read by
+      a description of an object, a map or any value. An integer past OCaml's 63
+      bits is too large for {!int}; {!number} reads an integer where a double is
+      it exactly, as JSON's reader reads digits, and [inf] and [nan]; {!instant}
+      reads an offset date-time and {!date} a local date, never text; and TOML
+      has no null, so a member that may be [None] is one left out.
+
+      Its page, with its examples:
+      [$(opam var wiretype:doc)/pages/guide/toml.md]. *)
+
+  val encode : 'a t -> 'a -> (string, Unwritable.t) result
+  (** The value as a TOML 1.0 document, which every TOML reader reads, and which
+      {!decode} reads back as the value: a table's own members on lines of their
+      own, then each table inside it under its header, a list of objects as an
+      array of tables, a float as a float, a date as a date.
+
+      [Error] is what {!Json.encode} refuses, in the same words, but a float
+      that is not finite, which TOML writes as [nan] or [inf]; and what TOML
+      cannot write: a null in a list, a map or any value, a member that would be
+      [null] where leaving it out reads as another value, and a document that is
+      not a table -- a description of an object or a map is one.
+
+      Its page, with its examples:
+      [$(opam var wiretype:doc)/pages/guide/toml.md]. *)
+
+  (** A TOML document, kept to the byte, to read or to edit. *)
+  module Document : sig
+    include module type of struct
+      include Toml_document
+    end
+  end
+end
 
 val to_value : 'a t -> 'a -> (Value.t, Unwritable.t) result
-(** The value as the JSON {!encode} writes for it. *)
+(** The value as the JSON {!Json.encode} writes for it. *)
 
 val of_value : 'a t -> Value.t -> ('a, Problem.t list) result
-(** The value read as {!decode} reads the JSON it is, with its limits. *)
+(** The value read as {!Json.decode} reads the JSON it is, with its limits. *)
 
 (** {1 A value as one text}
 
@@ -108,12 +182,10 @@ val of_value : 'a t -> Value.t -> ('a, Problem.t list) result
     its bounds, its grammar and its problems.
 
     {[
-    J.of_text
-      (J.int_bounded ~min:1 ~max:100 ())
-      "20" (* Ok 20 *) J.of_text
-      (J.int_bounded ~min:1 ~max:100 ())
-      "200" (* too_large *) J.of_text (J.uuid ())
-      "3f2504e0-4f89-41d3-9a0c-0305e82c3301"
+    let percent = J.int_bounded ~min:1 ~max:100 ()
+    let twenty = J.of_text percent "20" (* Ok 20 *)
+    let too_many = J.of_text percent "200" (* Error: too_large *)
+    let id = J.of_text (J.uuid ()) "3f2504e0-4f89-41d3-9a0c-0305e82c3301"
     ]} *)
 
 val of_text : 'a t -> string -> ('a, Problem.t list) result
@@ -125,8 +197,10 @@ val of_text : 'a t -> string -> ('a, Problem.t list) result
     but as a string. *)
 
 val to_text : 'a t -> 'a -> (string, Unwritable.t) result
-(** What {!encode} writes, a string's quotes and escapes taken off, so [of_text]
-    reads it back; refused where [encode] refuses. *)
+(** What {!Json.encode} writes, a string's quotes and escapes taken off, so
+    [of_text] reads it back; refused where [encode] refuses, and as
+    {!Unwritable.Unspellable} where it writes null, a list or an object, which
+    no text holds. *)
 
 val name : 'a t -> string
 (** What the description is called where it is spoken of: its kind, or its sort.
@@ -163,8 +237,12 @@ val int64_bounded :
     more than [max]. *)
 
 val number : float t
-(** A JSON number, as a double; one that overflows a double is too large. A
-    non-finite float is no JSON number, and is not written. *)
+(** A JSON number, as a double. One written with a fraction or an exponent is
+    the double nearest it, as any fraction is; a whole number written as digits
+    alone is read only where a double is it exactly, and is otherwise too large,
+    or too small -- 9007199254740993 is, and an {!int64} holds it. One that
+    overflows a double is too large. A non-finite float is no JSON number, and
+    is not written. *)
 
 val number_bounded :
   ?min:float ->
@@ -213,8 +291,9 @@ val instant : Ptime.t t
     instant that is outside the years 0000 to 9999 once in UTC --
     [9999-12-31T23:59:59-01:00] -- which no [Ptime.t] is. *)
 
-val date : (int * int * int) t
-(** A date, [(year, month, day)], as RFC 3339 [full-date]: [2026-09-30]. *)
+val date : Ptime.date t
+(** A date, Ptime's [(year, month, day)], as RFC 3339 [full-date]: [2026-09-30].
+*)
 
 val duration : Mtime.Span.t t
 (** A duration, as ISO 8601: [PT1H30M]. Weeks, or days, hours, minutes and
@@ -313,16 +392,16 @@ end
 val nullable : 'a t -> 'a option t
 (** The description, or [null] for [None]. Raises [Invalid_argument] where the
     description writes [null] for a value of its own -- a {!nullable}, {!null},
-    {!Value.json}, an {!any} that reads [null], or a {!map} or {!kind} over one
+    {!Value.shape}, an {!any} that reads [null], or a {!map} or {!kind} over one
     -- since [None] and [Some] of that value would both be written [null]: a
     variant tells them apart. A description of itself still being made, which it
-    cannot look into, is left to {!encode}, which refuses such a [Some]. *)
+    cannot look into, is left to {!Json.encode}, which refuses such a [Some]. *)
 
 val rec' : 'a t Lazy.t -> 'a t
 (** A description of itself. One that comes back to itself before it reads or
     writes anything -- [let rec t = lazy (rec' t)] -- describes nothing:
-    {!decode} refuses what is there as {!Problem.Malformed}, and {!encode} the
-    value as {!Unwritable.Unspellable}.
+    {!Json.decode} refuses what is there as {!Problem.Malformed}, and
+    {!Json.encode} the value as {!Unwritable.Unspellable}.
 
     The lazy is forced where the description is first read, written or walked,
     by whichever domain reaches it first, while another reaching it then waits
@@ -429,7 +508,7 @@ module Object : sig
       own, as {!nullable} says, since [Some] of it would be written [null] and
       read back as [None]: {!mem} with [~absent] over that description reads a
       missing member as one value and [null] as its own -- [~absent:None] over a
-      {!nullable}, [~absent:Value.Null] over {!Value.json}. *)
+      {!nullable}, [~absent:Value.Null] over {!Value.shape}. *)
 
   val case_mem :
     ?doc:string ->

@@ -1,5 +1,7 @@
 # Zod
 
+Print a walk's components as TypeScript over zod/mini.
+
 `Schema.Zod.components` prints the components of a walk as TypeScript,
 with the functions of Zod's `zod/mini` module, which tree-shake. Each
 component is an `export const <Name>Schema` and its `type`, in an order
@@ -27,8 +29,8 @@ type note = {
 
 let () =
   let ctx = J.Schema.create () in
-  ignore (J.Schema.walk ctx Decode ~at:"body" note_json : J.Schema.t);
-  ignore (J.Schema.walk ctx Encode ~at:"answer" note_json : J.Schema.t);
+  ignore (J.Schema.walk ctx Decode ~at:"body" note_shape : J.Schema.t);
+  ignore (J.Schema.walk ctx Encode ~at:"answer" note_shape : J.Schema.t);
   match J.Schema.errors ctx with
   | e :: _ ->
       prerr_endline (J.Schema.error_to_string e);

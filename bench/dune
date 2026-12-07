@@ -1,0 +1,42 @@
+; How fast wiretype reads and writes JSON and TOML, and what each
+; allocates, beside yojson, jsont and toml doing the same work. Every build
+; compiles it, so a change that breaks it fails CI, and only `make bench`
+; runs it, since figures from a shared CI machine mean nothing. Its
+; libraries are the wiretype package's test dependencies, which a user who
+; installs wiretype never gets.
+
+(executable
+ (name bench)
+ (libraries
+  wiretype
+  ptime
+  ptime.clock.os
+  mtime
+  mtime.clock
+  unix
+  bechamel
+  yojson
+  ppx_yojson_conv_lib
+  jsont
+  jsont.bytesrw
+  toml)
+ (preprocess
+  (pps ppx_wiretype ppx_yojson_conv)))
+
+; What the run records of how it was built: whether the compiler has
+; flambda, and the version of each library it measures.
+
+(rule
+ (targets build_info.ml)
+ (action
+  (with-stdout-to
+   %{targets}
+   (progn
+    (echo "let flambda = %{ocaml-config:flambda}\n")
+    (echo "let libraries = [\n")
+    (echo "  (\"yojson\", \"%{version:yojson}\");\n")
+    (echo "  (\"ppx_yojson_conv\", \"%{version:ppx_yojson_conv}\");\n")
+    (echo "  (\"jsont\", \"%{version:jsont}\");\n")
+    (echo "  (\"toml\", \"%{version:toml}\");\n")
+    (echo "  (\"bechamel\", \"%{version:bechamel}\");\n")
+    (echo "]\n")))))

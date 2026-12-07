@@ -1,5 +1,7 @@
 # Bounds
 
+Bound a number, a text, a list or a map: checked on reading, refused on writing, stated in every schema.
+
 A bound is part of a description. It is checked while reading, refused on
 writing, and stated in each schema the description prints -- ranges,
 `multiple_of`, lengths and counts alike.
@@ -37,7 +39,7 @@ module J = Wiretype
 module B = Bounded
 
 let read name description text =
-  match J.decode description text with
+  match J.Json.decode description text with
   | Ok _ -> Printf.printf "%-8s %s: read\n" name text
   | Error problems ->
       Printf.printf "%-8s %s: %s\n" name text
@@ -57,16 +59,16 @@ let () =
 ```
 
 ```console
-quantity 0: the document: This must be at least 1. (too_small)
+quantity 0: 1:1: the document: This must be at least 1. (too_small)
 quantity 1e1: read
-even     7: the document: This must be a multiple of 2. (not_a_multiple)
+even     7: 1:1: the document: This must be a multiple of 2. (not_a_multiple)
 price    19.99: read
-price    19.999: the document: This must be a multiple of 0.01. (not_a_multiple)
-ratio    1: the document: This must be less than 1. (too_large)
+price    19.999: 1:1: the document: This must be a multiple of 0.01. (not_a_multiple)
+ratio    1: 1:1: the document: This must be less than 1. (too_large)
 name     "café": read
-name     "cafés": the document: This must be at most 4 characters long. (too_long)
-tags     ["a", "b", "c"]: the document: This must have at most 2 items. (too_many)
-scores   {}: the document: This must have at least 1 member. (too_few)
+name     "cafés": 1:1: the document: This must be at most 4 characters long. (too_long)
+tags     ["a", "b", "c"]: 1:1: the document: This must have at most 2 items. (too_many)
+scores   {}: 1:1: the document: This must have at least 1 member. (too_few)
 ```
 
 - A length is in code points, as JSON Schema counts one, so `café` is

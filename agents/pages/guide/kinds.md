@@ -1,6 +1,9 @@
 # Kinds
 
-A kind is a value with a grammar of its own, written as a JSON string. Each
+The ready-made kinds -- instants, dates, durations, UUIDs, Base64, URIs and IP addresses -- and kinds of your own.
+
+A kind is a value with a grammar of its own, written as a string -- in
+TOML, an instant and a date are TOML's own dates instead. Each
 ready-made kind is a plain OCaml type, or Ptime's or Mtime's for a time and
 Uuidm's for a UUID, with its schema's `format` and its Zod check, and
 accepts no string that check refuses, so a browser never turns away what
@@ -9,7 +12,7 @@ the server would take.
 | Kind | OCaml | Reads |
 |---|---|---|
 | `J.instant` | `Ptime.t`, to the ms | RFC 3339 `date-time` |
-| `J.date` | `int * int * int` | `YYYY-MM-DD` |
+| `J.date` | `Ptime.date`, `(year, month, day)` | `YYYY-MM-DD` |
 | `J.duration` | `Mtime.Span.t`, to the ms | ISO 8601, weeks or days to seconds |
 | `J.uuid ?version ()` | `Uuidm.t` | RFC 9562 |
 | `J.base64`, `J.base64url` | `string`, the bytes | RFC 4648 |
@@ -22,12 +25,12 @@ the server would take.
 module J = Wiretype
 
 let back name description text =
-  match J.decode description text with
+  match J.Json.decode description text with
   | Error problems ->
       Printf.printf "%-9s %s: %s\n" name text
         (J.Problem.list_to_string problems)
   | Ok v -> (
-      match J.encode description v with
+      match J.Json.encode description v with
       | Ok written -> Printf.printf "%-9s %s -> %s\n" name text written
       | Error u ->
           Printf.printf "%-9s %s: %s\n" name text (J.Unwritable.to_string u))
@@ -54,9 +57,9 @@ uuid      "0190F6E8-7E0B-7C55-8F1A-3C1D2B4A5E6F" -> "0190f6e8-7e0b-7c55-8f1a-3c1
 base64    "aGVsbG8=" -> "aGVsbG8="
 base64url "aGVsbG8" -> "aGVsbG8"
 uri       "https://example.com/a?b=c" -> "https://example.com/a?b=c"
-uri       "https://example.com:99999/": the document: This must be a URI with its scheme, like https://example.com/path. (malformed)
+uri       "https://example.com:99999/": 1:1: the document: This must be a URI with its scheme, like https://example.com/path. (malformed)
 ipv4      "192.168.0.1" -> "192.168.0.1"
-ipv4      "192.168.0.01": the document: This must be an IPv4 address, like 192.0.2.1. (malformed)
+ipv4      "192.168.0.01": 1:1: the document: This must be an IPv4 address, like 192.0.2.1. (malformed)
 ipv6      "FE80::1" -> "FE80::1"
 ```
 
@@ -111,13 +114,13 @@ type booking = { starts : Ptime.t; lasts : Mtime.Span.t; guest : Uuidm.t }
 
 let () =
   match
-    J.decode booking_json
+    J.Json.decode booking_shape
       {|{"starts": "2026-09-30T12:00:00Z", "lasts": "P1W",
          "guest": "0190f6e8-7e0b-7c55-8f1a-3c1d2b4a5e6f"}|}
   with
   | Error problems -> print_endline (J.Problem.list_to_string problems)
   | Ok booking -> (
-      match J.encode booking_json booking with
+      match J.Json.encode booking_shape booking with
       | Ok text -> print_endline text
       | Error u -> print_endline (J.Unwritable.to_string u))
 ```

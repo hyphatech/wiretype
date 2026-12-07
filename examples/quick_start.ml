@@ -2,7 +2,7 @@ module J = Wiretype
 
 let () =
   match
-    J.decode Line.line_json {|{"sku": "A1", "quantity": 120, "note": 7}|}
+    J.Json.decode Line.line_shape {|{"sku": "A1", "quantity": 120, "note": 7}|}
   with
   | Ok _ -> ()
   | Error problems ->

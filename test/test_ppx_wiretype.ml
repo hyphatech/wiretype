@@ -1,4 +1,4 @@
-(* The deriver's refusals: a type with no JSON shape is refused where it is
+(* The deriver's refusals: a type with no description is refused where it is
    written, saying what to write instead. Each snippet is parsed and expanded
    in-process by the deriver this executable links, which reports a refusal
    as an error in its output. *)
@@ -71,7 +71,7 @@ let () =
         [
           Alcotest.test_case "a function" `Quick
             (refused "type t = { f : int -> int } [@@deriving wiretype]"
-               "this type has no JSON shape");
+               "this type has no description");
           Alcotest.test_case "a scalar wiretype has no description of" `Quick
             (fun () ->
               List.iter
@@ -135,6 +135,14 @@ let () =
                     ("type t = A of " ^ arg ^ " [@@deriving wiretype]")
                     "give it a name in an inline record" ())
                 [ "Ptime.t"; "Mtime.Span.t"; "Mtime.span" ]);
+          Alcotest.test_case "a case that is a UUID or an array" `Quick
+            (fun () ->
+              List.iter
+                (fun arg ->
+                  refused
+                    ("type t = A of " ^ arg ^ " [@@deriving wiretype]")
+                    "give it a name in an inline record" ())
+                [ "Uuidm.t"; "int array"; "string Array.t" ]);
           Alcotest.test_case "a polymorphic tag that is no object" `Quick
             (refused "type t = [ `A of string | `B ] [@@deriving wiretype]"
                "`A's argument is no object, and a case is an object's members; \
@@ -255,7 +263,7 @@ let () =
                 "c is still derived" true
                 (contains
                    (Format.asprintf "%a" Pprintast.structure structure)
-                   "let c_json"));
+                   "let c_shape"));
           Alcotest.test_case "read-only and write-only at once" `Quick
             (refused
                "type t = { a : int; [@read_only] [@write_only] } [@@deriving \
@@ -278,10 +286,10 @@ let () =
                 or [@max]");
           Alcotest.test_case "an abstract type, and what to write" `Quick
             (refused "type t [@@deriving wiretype]"
-               "write its description by hand, as json");
+               "write its description by hand, as shape");
           Alcotest.test_case "an extensible type, and what to write" `Quick
             (refused "type t = .. [@@deriving wiretype]"
-               "write its description by hand, as json");
+               "write its description by hand, as shape");
           Alcotest.test_case "a map that is none, and what to write" `Quick
             (refused "type t = { m : int list [@dict] } [@@deriving wiretype]"
                "drop [@dict], or describe it with [@with d]");
@@ -337,8 +345,8 @@ let () =
                 (fun sub ->
                   Alcotest.(check bool) sub true (contains printed sub))
                 [
-                  "val json : 'a Wiretype.t -> 'a t Wiretype.t";
-                  "val u_json : u Wiretype.t";
+                  "val shape : 'a Wiretype.t -> 'a t Wiretype.t";
+                  "val u_shape : u Wiretype.t";
                 ]);
           Alcotest.test_case "a case whose argument is a named type" `Quick
             (accepted
@@ -440,7 +448,7 @@ let () =
               in
               List.iter
                 (fun sub -> Alcotest.(check bool) sub true (contains said sub))
-                [ "M.json"; "String.u_json"; "Stdlib.Seq.json" ]);
+                [ "M.shape"; "String.u_shape"; "Stdlib.Seq.shape" ]);
           Alcotest.test_case "another deriver's attributes" `Quick
             (accepted
                "type t = { a : int [@yojson.key \"b\"] [@ocaml.warning \

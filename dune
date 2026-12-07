@@ -1,6 +1,11 @@
-; Every warning but 4 (fragile match, which fires on every `_ ->`) and the
-; module-style ones. Warning 9 makes a new record field a compile error
-; wherever a pattern should handle it.
+; Every warning but these: 4, a fragile match, since a dependency's variant
+; ends in a catch-all; 40, 41 and 42, a constructor or a field found by its
+; type rather than its module, which annotating a value once relies on; 44
+; and 45, a local open of operators shadowing a name; 48, an optional
+; argument eliminated by a full application; 67, a functor parameter its
+; signature leaves unused; and 70, a missing interface, which review holds.
+; Warning 9 makes a new record field a compile error wherever a pattern
+; should handle it.
 
 (env
  (_

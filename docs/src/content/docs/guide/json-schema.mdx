@@ -1,5 +1,6 @@
 ---
 title: JSON Schema
+description: "Walk a description and print it as JSON Schema 2020-12."
 ---
 
 import { Code } from "@astrojs/starlight/components";
@@ -89,7 +90,7 @@ it before printing:
 | `Unwritable` | a case's tag, or an example, that cannot be written: an example outside its member's bounds among them |
 
 What a schema can say only loosely is printed loosely and listed in
-`Schema.loose`, never guessed at: any JSON (`Value.json`), which says
+`Schema.loose`, never guessed at: any JSON (`Value.shape`), which says
 nothing of its shape; a recursive description with no kind, where its
 expansion stops; an integer's bound past 2^53, which is left out since a
 double holds it only roughly; and a value of several sorts that none of
@@ -100,7 +101,7 @@ its descriptions reads.
 ```console
 second: Two different descriptions share the kind that names Item. (kind_shared)
 big: a bound past 2^53, which a double holds only roughly
-extra: any JSON (Wiretype.Value.json), which says nothing of its shape
+extra: any JSON (Wiretype.Value.shape), which says nothing of its shape
 ```
 
 ## The schema as a value

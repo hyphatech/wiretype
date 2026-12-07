@@ -5,11 +5,11 @@ let () =
   let walk name description =
     ignore (J.Schema.walk ctx Encode ~at:name description : J.Schema.t)
   in
-  walk "product" Product.product_json;
-  walk "drawing" Drawing.drawing_json;
-  walk "answer" Answer.answer_json;
-  walk "person" Person.json;
+  walk "product" Product.product_shape;
+  walk "drawing" Drawing.drawing_shape;
+  walk "answer" Answer.answer_shape;
+  walk "person" Person.shape;
   walk "products" Page.products;
-  walk "tree" Tree.tree_json;
-  walk "event" Event.event_json;
+  walk "tree" Tree.tree_shape;
+  walk "event" Event.event_shape;
   print_string (J.Schema.Zod.components (J.Schema.components ctx))

@@ -17,8 +17,8 @@ type note = {
 
 let () =
   let ctx = J.Schema.create () in
-  ignore (J.Schema.walk ctx Decode ~at:"body" note_json : J.Schema.t);
-  ignore (J.Schema.walk ctx Encode ~at:"answer" note_json : J.Schema.t);
+  ignore (J.Schema.walk ctx Decode ~at:"body" note_shape : J.Schema.t);
+  ignore (J.Schema.walk ctx Encode ~at:"answer" note_shape : J.Schema.t);
   match J.Schema.errors ctx with
   | e :: _ ->
       prerr_endline (J.Schema.error_to_string e);

@@ -1,6 +1,6 @@
 # Getting Started
 
-JSON contracts for modern OCaml.
+Data contracts for modern OCaml.
 
 wiretype describes a JSON shape once, or derives it from your type. That one
 value reads a document and reports every problem in it, each at its path

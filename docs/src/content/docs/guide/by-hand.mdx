@@ -1,5 +1,6 @@
 ---
 title: Descriptions by hand
+description: "Build a description from the library's combinators: objects, lists, maps, unions, nullable values and kinds of your own."
 ---
 
 import { Code } from "@astrojs/starlight/components";
@@ -124,8 +125,8 @@ The lazy is forced where the description is first read, written or walked,
 by whichever domain reaches it first, while another reaching it then waits,
 so a description may be shared between domains from the start. One that
 comes back to itself before it reads or writes anything --
-`let rec t = lazy (rec' t)` -- describes nothing: `decode` refuses what is
-there as `malformed`, and `encode` the value as `unspellable`.
+`let rec t = lazy (rec' t)` -- describes nothing: `Json.decode` refuses what is
+there as `malformed`, and `Json.encode` the value as `unspellable`.
 
 ## What these write and read
 
@@ -147,10 +148,10 @@ id: 7
 order number: "ord_42"
 comment: {"text":"First","replies":[{"text":"Second","replies":[]}]}
 figure: read
-figure: type: This must be one of "circle" or "square". (unknown_word)
+figure: 1:10: type: This must be one of "circle" or "square". (unknown_word)
 id: read
-id: the document: This must be a whole number. (malformed)
-order number: the document: This must be ord_ and its digits. (malformed)
+id: 1:1: the document: This must be a whole number. (malformed)
+order number: 1:1: the document: This must be ord_ and its digits. (malformed)
 ```
 
 ## A description that can mean nothing

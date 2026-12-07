@@ -1,5 +1,130 @@
 # Changes
 
+## 0.8.0 (2026-12-07)
+
+- Writing JSON takes half the time it took, and allocates two fifths of the
+  words: a list of 50 records, 9 KB -- the bench's answer of 50 records --
+  is written in 21 µs and 4,354 words where 0.7.2 took 45 µs and 10,886,
+  each built in the release profile on one Apple M4 Pro. Integers'
+  digits and text are written straight into the buffer, text is checked as
+  UTF-8 in the pass that escapes it, and each domain writes into the buffer
+  it wrote its last document in. What is written, and what is refused, is
+  as it was.
+- Reading JSON takes a little over half the time it took, and allocates
+  two fifths of the words: the same 50 records are read in 33 µs where they
+  took 58, and a map of 1,000 names in 180 µs and a quarter of the words
+  where it took 318. Members' names are matched where they stand in the text,
+  the next declared looked for first, short integers are read from their
+  digits, and a map's names are found again in a table. What is read, and
+  every problem, is as it was.
+
+- A problem says where the text has it: `Problem.t` gains `place`, its byte,
+  line and column, a column counted in characters, and `Problem.to_string`
+  begins with it, `3:10: quantity: ...`. A value's problem is at its first
+  character, a count's or a missing member's at its object's or list's
+  bracket, a name's at its quote; `of_value` and `of_text` give none. Breaking:
+  a `Problem.t` built by hand gains `place`, and a log's line changes.
+- Any JSON keeps a whole number exactly: `Value.t` gains `Int of int64`, which
+  a number written with no fraction and no exponent is read as where 64 bits
+  hold it, so `of_value` and `Value.json` lose no digit past 2^53, and
+  `to_value` gives an integer as one. `Value.equal` holds `Int 1L` and
+  `Number 1.` equal. JSON Schema and Zod write an integer example, tag or
+  default past 2^53 with every digit, where they rounded it to a double.
+  Breaking: a match on `Value.t` gains a case, and a schema printed and
+  kept for such an integer changes.
+- Breaking: `number` refuses a whole number written as digits alone that no
+  double is exactly, `9007199254740993`, as too large or too small, saying
+  an `int64` holds it, where it read the double nearest it -- another
+  number -- without a word. Written with a fraction or an exponent, a
+  number is read as it was. The printed Melange module, which reads what
+  `JSON.parse` has already rounded, reads such digits as before, and
+  refuses to write a whole number JavaScript would spell so.
+- `Wiretype.Json.decode_lines` reads JSON Lines, each line on its own by one
+  description, so a line torn or wrong hides no other: an answer for each
+  line that holds a value, each problem placed in the whole text.
+  `Wiretype.Json.encode_line` writes one value and its newline.
+- `Wiretype.Toml.decode` reads a TOML 1.1 document by a description, the same
+  that reads JSON, with the same problems in the same words, each at its line
+  and column: rows of descriptions, each with a document in each format, hold
+  the two to one verdict. An integer is typed, and `int` refuses one past 63
+  bits; `number` reads an integer where a double is it exactly, as JSON's
+  reader reads digits, and `inf` and `nan`;
+  `instant` and `date` read TOML's dates, never text; a member that may be
+  `None` is one left out; a map's name is text, a date's among them.
+- `Wiretype.Toml.encode` writes a value by its description as TOML 1.0, which
+  every TOML reader reads, and which `Toml.decode` reads back as the value:
+  each table under its header, a list of objects as an array of tables, a
+  float as a float, a date as a date. It refuses what `Json.encode` refuses
+  in the same words, but a float that is not finite, written `nan` or
+  `inf`, and what TOML cannot say: a null in a list, a map or any
+  value, a member whose null would read back as another value, a document
+  that is not a table.
+- `Wiretype.Toml.Document.write` writes a value into a document as a person
+  would edit the file, every other byte kept: a value that reads the same
+  stays as it is spelt, a changed one is replaced in place with its comment
+  kept, one gone or set back to its default is removed with its lines and
+  the comment above them, and a new one goes after its table's last, laid out
+  as that one is. A member the description does not declare stays.
+- `Wiretype.Toml.Document` reads a TOML 1.1 document and keeps its text, so
+  `to_string` prints it back byte for byte. Every problem is at its place:
+  text that is not TOML alone, every key or table given twice, nesting past
+  `max_depth` counted as JSON's reader counts it. toml-test's 1.1 files run
+  whole in `make test`.
+- `[@@deriving wiretype]` names a type's description `<type>_shape`, and a
+  type `t`'s `shape`, since it is read and written as any format, and
+  `Value.json` is `Value.shape`. Breaking: every derived name, and every
+  `[@with M.json]`, is renamed.
+- `Value.t` gains `Date_time`, `Date` and `Time`, a date and a time as
+  written, each built only as one the calendar and the clock have. JSON
+  writes each as its RFC 3339 text, which `instant` and `date` read.
+  Breaking: a match on `Value.t` gains cases.
+- Reading and writing JSON text is `Wiretype.Json.decode` and
+  `Wiretype.Json.encode`, which were `Wiretype.decode` and `Wiretype.encode`,
+  so the description, which is not JSON's, reads other formats beside it.
+  Breaking: a call is renamed.
+- `Json.encode ~indent:2` writes a member or an item a line, for a file a person
+  reads. An indent above 10 is 10, as JavaScript's `JSON.stringify` has it.
+- `Wiretype.to_text` refuses null, a list and an object as `unspellable`,
+  which it wrote as JSON text that `of_text` read back as another value or
+  refused. Breaking: such a call is an `Error`.
+- `Json.encode` refuses a case its union does not list though it is built
+  over the object of a case the union lists, which it wrote with its own
+  tag and `Json.decode` refused.
+- A union built directly as a `Shape` reads no case by a tag JSON cannot
+  write, such as `nan`, which it read as `null`.
+- The printed Melange module finds a member only where the document gives
+  it, never one every JavaScript object inherits: `{}` lacked a required
+  `constructor` on the server and held a function in the browser. It
+  writes a member named `__proto__`, which it dropped, and no longer takes
+  a map's `constructor` for a name given twice.
+- The printed Melange module refuses nesting past 512 as `too_deep`, where
+  the server refuses it, at the same place, and stops there: a deep
+  document threw `RangeError` from its readers. Breaking: what it prints
+  for an object or a tuple hands its reading and writing to `Wire.members`,
+  `Wire.tuple`, `Wire.w_object` and `Wire.w_tuple` as a function, so a
+  module printed before this release is printed again.
+- The Melange printer writes OCaml that compiles for every description: a
+  doc holding `"`, `{` or `(*` in a comment that reads it whole, text
+  holding `|js}` joined from pieces, a bound of 10^21 or more as a double,
+  a member named `effect`, a keyword since OCaml 5.3, with `_` after it, a
+  name that starts with a quote without it, and a name with no letter or
+  digit as `empty`.
+- The printed Melange module reads a union's tag by its value, not by the
+  server's spelling of it: a number tag the browser spells otherwise,
+  `0.000001` where the server writes `1e-06`, or an integer past 2^53, was
+  refused, its own writing among them.
+- The Melange printer prints a schema built by hand whole: an integer's
+  `above` and `below`, which it dropped, and a union's alternatives of one
+  sort, the second of which no value reached, read by the first that reads
+  a value with no problem.
+- The Melange page lists every place the browser differs from the server,
+  each held by a row: it called the browser the looser past 2^53, where it
+  refuses, and named neither a map's order, a tag left out on writing,
+  `-0`, a number's spelling nor the order problems are listed in.
+- `[@@deriving wiretype]` describes a declared polymorphic variant by the
+  `[@with d]` or `[@dict]` written on it, which it ignored, writing the
+  variant's words instead.
+
 ## 0.7.2 (2026-12-03)
 
 - What `[@@deriving wiretype]` writes for a type that holds itself names the

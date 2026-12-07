@@ -1,12 +1,12 @@
 module J = Wiretype
 
 let back name description text =
-  match J.decode description text with
+  match J.Json.decode description text with
   | Error problems ->
       Printf.printf "%-9s %s: %s\n" name text
         (J.Problem.list_to_string problems)
   | Ok v -> (
-      match J.encode description v with
+      match J.Json.encode description v with
       | Ok written -> Printf.printf "%-9s %s -> %s\n" name text written
       | Error u ->
           Printf.printf "%-9s %s: %s\n" name text (J.Unwritable.to_string u))

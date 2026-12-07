@@ -8,8 +8,7 @@
  (libraries wiretype ptime alcotest))
 
 ; Reading, writing, the kinds and the deriver: its descriptions are written
-; by ppx_wiretype, so it is that package's, and it reads back through yojson,
-; the reader that is not ours.
+; by ppx_wiretype, so it is that package's.
 
 (test
  (name test_wiretype)
@@ -17,10 +16,10 @@
  (modules test_wiretype)
  (libraries
   wiretype
+  fixtures
   ptime
   mtime
   uuidm
-  yojson
   alcotest
   qcheck-core
   qcheck-alcotest)
@@ -71,3 +70,14 @@
  (deps
   (glob_files ../examples/*.ml)
   (glob_files_rec ../docs/src/content/*.{md,mdx})))
+
+; TOML: toml-test's files for 1.1, pinned, which the document's rows run
+; whole, and the round trip of any document written out.
+
+(test
+ (name test_toml)
+ (package wiretype)
+ (modules test_toml)
+ (libraries wiretype ptime alcotest qcheck-core qcheck-alcotest)
+ (deps
+  (source_tree toml-test)))

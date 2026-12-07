@@ -1,5 +1,7 @@
 # JSON Schema
 
+Walk a description and print it as JSON Schema 2020-12.
+
 `Wiretype.Schema` walks a description once and prints it as JSON Schema
 2020-12, as zod/mini and as Melange, so the three cannot
 disagree. It knows no HTTP: a web framework's document is built from it,
@@ -26,8 +28,8 @@ type user = {
 module J = Wiretype
 
 let ctx = J.Schema.create ()
-let request = J.Schema.walk ctx Decode ~at:"body" User.user_json
-let answer = J.Schema.walk ctx Encode ~at:"answer" User.user_json
+let request = J.Schema.walk ctx Decode ~at:"body" User.user_shape
+let answer = J.Schema.walk ctx Encode ~at:"answer" User.user_shape
 
 let () =
   List.iter
@@ -110,7 +112,7 @@ it before printing:
 | `Unwritable` | a case's tag, or an example, that cannot be written: an example outside its member's bounds among them |
 
 What a schema can say only loosely is printed loosely and listed in
-`Schema.loose`, never guessed at: any JSON (`Value.json`), which says
+`Schema.loose`, never guessed at: any JSON (`Value.shape`), which says
 nothing of its shape; a recursive description with no kind, where its
 expansion stops; an integer's bound past 2^53, which is left out since a
 double holds it only roughly; and a value of several sorts that none of
@@ -133,7 +135,7 @@ let () =
   walk "first" (item "a");
   walk "second" (item "b");
   walk "big" (J.int_bounded ~max:(1 lsl 60) ());
-  walk "extra" J.Value.json;
+  walk "extra" J.Value.shape;
   List.iter
     (fun e -> print_endline (J.Schema.error_to_string e))
     (J.Schema.errors ctx);
@@ -143,7 +145,7 @@ let () =
 ```console
 second: Two different descriptions share the kind that names Item. (kind_shared)
 big: a bound past 2^53, which a double holds only roughly
-extra: any JSON (Wiretype.Value.json), which says nothing of its shape
+extra: any JSON (Wiretype.Value.shape), which says nothing of its shape
 ```
 
 ## The schema as a value

@@ -20,7 +20,7 @@
 
 (package
  (name wiretype)
- (synopsis "JSON contracts for modern OCaml")
+ (synopsis "Data contracts for modern OCaml")
  (description
   "One value describes a JSON shape: it reads a document in one pass with every problem found, writes a value, checks the bounds it states, and prints itself as JSON Schema 2020-12, as Zod and as Melange, so a server, a browser and a model read one contract. Depends on Ptime, Mtime and Uuidm alone.")
  (depends
@@ -40,6 +40,42 @@
    (and
     :with-test
     (>= 7.0.1-55)))
+  (qcheck-core
+   (and
+    :with-test
+    (>= 0.91)))
+  (qcheck-alcotest
+   (and
+    :with-test
+    (>= 0.91)))
+  (bechamel
+   (and
+    :with-test
+    (>= 0.5.0)))
+  (yojson
+   (and
+    :with-test
+    (>= 3.0.0)))
+  (ppx_yojson_conv
+   (and
+    :with-test
+    (>= v0.17.1)))
+  (ppx_yojson_conv_lib
+   (and
+    :with-test
+    (>= v0.17.0)))
+  (jsont
+   (and
+    :with-test
+    (>= 0.4.0)))
+  (bytesrw
+   (and
+    :with-test
+    (>= 0.4.0)))
+  (toml
+   (and
+    :with-test
+    (>= 7.1.0)))
   (odoc
    (and
     :with-dev-setup
@@ -86,10 +122,6 @@
    (and
     :with-test
     (>= 0.9.10)))
-  (yojson
-   (and
-    :with-test
-    (>= 3.0.0)))
   (alcotest
    (and
     :with-test

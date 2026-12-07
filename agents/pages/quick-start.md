@@ -1,5 +1,7 @@
 # Quick start
 
+Describe a type once, read JSON into it with every problem, write it back and print its schema.
+
 Describe a JSON shape once, or derive it from your type. That one value
 reads a document and reports every problem in it, writes a value, checks
 the bounds it states, and prints itself as JSON Schema 2020-12, as Zod and
@@ -28,7 +30,7 @@ module J = Wiretype
 
 let () =
   match
-    J.decode Line.line_json {|{"sku": "A1", "quantity": 120, "note": 7}|}
+    J.Json.decode Line.line_shape {|{"sku": "A1", "quantity": 120, "note": 7}|}
   with
   | Ok _ -> ()
   | Error problems ->
@@ -37,17 +39,17 @@ let () =
 
 ```console
 $ dune exec ./quick_start.exe
-quantity: This must be at most 99. (too_large)
-note: This must be text, not a number. (unexpected_type)
+1:27: quantity: This must be at most 99. (too_large)
+1:40: note: This must be text, not a number. (unexpected_type)
 ```
 
 What happened:
 
-- `[@@deriving wiretype]` wrote `line_json`, the type's description. The
+- `[@@deriving wiretype]` wrote `line_shape`, the type's description. The
   doc comments are its docs, and `[@min]`, `[@max]` and `[@max_length]`
   its bounds. [The deriver](guide/deriver.md) lists every
   attribute.
-- `J.decode` read the document in one pass and found both problems, each
+- `J.Json.decode` read the document in one pass and found both problems, each
   at its path with a code a client branches on and a sentence for a
   person. [Reading](guide/reading.md) says what else it checks.
 
@@ -61,7 +63,7 @@ walked as a request (`Decode`) it is `LineInput`, whose `note` may be
 module J = Wiretype
 
 let ctx = J.Schema.create ()
-let root = J.Schema.walk ctx Encode ~at:"line" Line.line_json
+let root = J.Schema.walk ctx Encode ~at:"line" Line.line_shape
 
 let () =
   match J.Schema.errors ctx with

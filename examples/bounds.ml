@@ -2,7 +2,7 @@ module J = Wiretype
 module B = Bounded
 
 let read name description text =
-  match J.decode description text with
+  match J.Json.decode description text with
   | Ok _ -> Printf.printf "%-8s %s: read\n" name text
   | Error problems ->
       Printf.printf "%-8s %s: %s\n" name text

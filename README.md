@@ -6,7 +6,7 @@
 ![OCaml 5.5+](https://img.shields.io/badge/OCaml-5.5%2B-EC6813?logo=ocaml&logoColor=white)
 [![Hypha Stack](https://img.shields.io/badge/Hypha-Stack-d4a820?labelColor=15120e)](https://hyphatech.io/stack/)
 
-JSON contracts for modern OCaml.
+Data contracts for modern OCaml.
 
 Strict, light and derived from your types. Built for JSON Schema, Zod and Melange.
 
@@ -15,8 +15,28 @@ Strict, light and derived from your types. Built for JSON Schema, Zod and Melang
 ## Features
 
 - **Derived from your types**: your records, variants and recursive types are the contract, their bounds and docs included.
-- **Every problem at once**: invalid input is refused with every mistake, each at its path with a code a client can act on.
+- **Every problem at once**: invalid input is refused with every mistake, each at its path and its line with a code a client can act on.
+- **TOML too**: the description that reads JSON reads the TOML 1.1 file a person keeps by hand, with the same verdict in the same words.
 - **JSON Schema, Zod and Melange**: one walk prints all three, and the Zod and the Melange module are held to the server's verdict on every test run, so a form finds what is wrong before it sends.
+
+## Performance
+
+MB a second, on an Apple M4 Pro with OCaml 5.5.2, the median of 10
+processes; every figure, with what each library allocates, is on
+[Performance](https://hyphatech.github.io/wiretype/guide/performance/).
+
+| JSON | wiretype | yojson | jsont |
+|---|--:|--:|--:|
+| read into a type, 50 records | 291 | 122 | 94 |
+| written from a type, 50 records | 445 | 322 | 125 |
+| read as a tree, 300 posts | 188 | 150 | 124 |
+
+| TOML | wiretype | toml |
+|---|--:|--:|
+| parsed, a manifest of 40 dependencies | 90 | 56 |
+| written, the same manifest | 203 | 66 |
+
+`make bench` measures it again, on your machine.
 
 ## Install
 
@@ -47,15 +67,15 @@ type line = {
 Reading a document that gets two members wrong:
 
 ```ocaml
-Wiretype.decode line_json {|{"sku": "A1", "quantity": 120, "note": 7}|}
+Wiretype.Json.decode line_shape {|{"sku": "A1", "quantity": 120, "note": 7}|}
 ```
 
 is `Error` with both problems, each printed by `Problem.to_string` as its
-path, a sentence and its code:
+line and column, its path, a sentence and its code:
 
 ```text
-quantity: This must be at most 99. (too_large)
-note: This must be text, not a number. (unexpected_type)
+1:27: quantity: This must be at most 99. (too_large)
+1:40: note: This must be text, not a number. (unexpected_type)
 ```
 
 The [quick start](https://hyphatech.github.io/wiretype/quick-start/) runs it,

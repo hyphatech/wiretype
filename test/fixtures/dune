@@ -3,5 +3,5 @@
 
 (library
  (name fixtures)
- (modules shapes)
+ (modules shapes rows)
  (libraries wiretype ptime mtime uuidm))

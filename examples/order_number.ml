@@ -3,7 +3,7 @@ module J = Wiretype
 let is_digit c = c >= '0' && c <= '9'
 
 (* An order's number, written as text: ord_ and its digits. *)
-let order_number_json =
+let order_number_shape =
   J.kind ~kind:"order number" ~doc:"An order, as ord_ and its digits."
     ~parse:(fun s ->
       match String.split_on_char '_' s with

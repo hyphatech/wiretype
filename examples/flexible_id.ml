@@ -2,7 +2,7 @@ module J = Wiretype
 
 (* An id a client may send as a number or as text, always written as a
    number. *)
-let id_json =
+let id_shape =
   J.any ~dec_number:J.int
     ~dec_string:
       (J.kind ~kind:"id"

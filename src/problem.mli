@@ -13,7 +13,7 @@ type segment =
       (** a member's name, where it is the name that is wrong: a map's key *)
 
 type code =
-  | Syntax  (** not JSON: reported alone *)
+  | Syntax  (** not the format -- not JSON, not TOML: reported alone *)
   | Too_deep
       (** nested past the limit: reported alone, at the first 16 segments of its
           path, a place the document has, where a deeper path would be a line no
@@ -30,7 +30,10 @@ type code =
   | Unknown_word  (** not one of an enum's words, or of a union's tags *)
   | Unknown_member
       (** a member that an object which refuses unknown ones does not have *)
-  | Repeated_member  (** a member given twice (RFC 7493 §2.3) *)
+  | Repeated_member
+      (** a member given twice (RFC 7493 §2.3); in TOML a key or a table given
+          twice, a value made a table, or an inline table or an array written
+          whole added to *)
   | Malformed
       (** a value of the right sort that its description still refuses -- a
           string a kind cannot read, a date or an id, or any value a kind turns
@@ -43,8 +46,28 @@ type code =
 val code_to_string : code -> string
 (** [required], [unexpected_type], ...: the word a client reads. *)
 
-type t = { at : segment list; code : code; message : string }
-(** [at] is the path from the root; [message] a sentence for a person. *)
+type place = { offset : int; line : int; column : int }
+(** Where in the text a problem is. [offset] is the byte, the first 0, for a
+    program to find it by; [line] and [column] count from 1, for a person, a
+    column in Unicode characters as an editor counts them. A line ends at LF, at
+    CR LF and at a CR alone.
+
+    A value's problem is at its first character; one of how many items or
+    members a list or an object has, or of a member it lacks, at its opening
+    bracket; one of a member's name -- one it does not describe, one given
+    twice, a map's key -- at the name's opening quote; and text that is not the
+    format where reading found it. *)
+
+type t = {
+  at : segment list;
+  place : place option;
+  code : code;
+  message : string;
+}
+(** [at] is the path from the root; [place] where the text has it -- none where
+    there is no text, {!Wiretype.of_value} and {!Wiretype.of_text}, and for
+    {!Too_many_problems}, which is of the whole -- and [message] a sentence for
+    a person. *)
 
 val path : ?root:string -> segment list -> string
 (** [items[2].count], or [body.items[2].count] with [~root:"body"], and a name
@@ -59,7 +82,8 @@ val path : ?root:string -> segment list -> string
     [["a\u2028b"]], so a path reads as the name is. *)
 
 val to_string : t -> string
-(** One line for a log: where, the sentence, the code. *)
+(** One line for a log: the place, where, the sentence, the code --
+    [3:10: quantity: This must be at most 99. (too_large)]. *)
 
 val list_to_string : t list -> string
 (** Every problem, as one line for a log. *)

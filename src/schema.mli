@@ -1,6 +1,7 @@
 (** Descriptions as schemas: one walk over a description, printed as JSON Schema
-    2020-12 and as Zod, so the two cannot disagree. It knows no HTTP: a web
-    framework's document is built from it, and so can anybody's.
+    2020-12, as Zod and as a Melange module, so the three cannot disagree. It
+    knows no HTTP: a web framework's document is built from it, and so can
+    anybody's.
 
     Its page, with its examples:
     [$(opam var wiretype:doc)/pages/guide/json-schema.md].
@@ -115,8 +116,8 @@ val components : ctx -> (string * t) list
     which comes later. *)
 
 val loose : ctx -> string list
-(** Every place described loosely: any JSON ({!Wiretype.Value.json}), which says
-    nothing of its shape; a recursive description with no kind, where its
+(** Every place described loosely: any JSON ({!Wiretype.Value.shape}), which
+    says nothing of its shape; a recursive description with no kind, where its
     expansion stops; a kind inside a hundred others, each inside the last, which
     only a description that makes a new kind at every level reaches; an
     integer's bound past 2{^ 53}, which is left out since a double holds it only
@@ -195,17 +196,26 @@ end
     [Number of _], [String of _], [Array of _], [Object of _]; a union by tag a
     variant, a constructor per case with the case's members as an inline record.
     A name is made as OCaml wants one: a field in lower case with each run of
-    other characters as [_] and a keyword given [_] after it; a constructor with
-    its first letter raised, [W] before a digit; a twin gets [_2]. A word may be
-    [None], [Some], [Ok] or [Error]: the module declares the stdlib's again
-    after its types, and a word's own is reached through its type. An object's
-    [Each] additional members are read as [Allowed]: the walk never makes one.
+    other characters as [_], a quote kept only after its first character, a
+    keyword given [_] after it, and a name with no letter or digit [empty]; a
+    constructor with its first letter raised, [W] before a digit; a twin gets
+    [_2]. A word may be [None], [Some], [Ok] or [Error]: the module declares the
+    stdlib's again after its types, and a word's own is reached through its
+    type. An object's [Each] additional members are read as [Allowed], and a
+    union's alternatives of one sort by the first that reads a value with no
+    problem, as [anyOf] takes any: the walk makes neither, and a schema built by
+    hand may.
 
-    The browser is the looser in four places, by design: a whole number past
-    2{^ 53}; a member given twice, which [JSON.parse] reads as the last of them;
-    nesting, which [JSON.parse] does not limit; and a URI, held to the browser's
-    [URL] and not to the server's grammar. Text that is not JSON is a [syntax]
-    problem at the document, where the server names the member it was reading.
+    The browser differs from the server where JavaScript decides, by design: a
+    whole number past 2{^ 53} is refused by an integer; one written as digits no
+    double is exactly is read by a number as the double nearest it, since
+    [JSON.parse] has rounded it; a member given twice is read as the last of
+    them; a URI is held to the browser's [URL]; text that is not JSON is a
+    [syntax] problem at the document; a map's names that are array indices are
+    written first; a union's tag its description leaves out on writing is
+    written; [-0] is written [0], and a number of 17 to 21 digits before its
+    point in full; and the problems are listed in the order an object's members
+    are described, so past a place nested too deep each lists what it reached.
     Everything else reads and writes as the server does, and {!Wiretype}'s own
     tests hold the two to one verdict. *)
 module Melange : sig

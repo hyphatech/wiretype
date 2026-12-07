@@ -74,8 +74,16 @@ module A = struct
       Fun.id
 end
 
-(* Where an attribute is written. *)
 type site = Field | Type | Constructor | Declaration
+
+let same_site a b =
+  match (a, b) with
+  | Field, Field
+  | Type, Type
+  | Constructor, Constructor
+  | Declaration, Declaration ->
+      true
+  | (Field | Type | Constructor | Declaration), _ -> false
 
 let site_name = function
   | Field -> "a record's field"
@@ -140,7 +148,7 @@ let check_attributes site (attrs : attributes) =
               name
       | Some sites ->
           if
-            (not (List.mem site sites))
+            (not (List.exists (same_site site) sites))
             && (prefixed || not (String.equal short "deprecated"))
           then
             Location.raise_errorf ~loc "wiretype: [@%s] is read on %s, not here"
@@ -176,7 +184,6 @@ let check_fields (lds : label_declaration list) =
       check_core_type ld.pld_type)
     lds
 
-(* Every attribute of a declaration, where it is written. *)
 let check_declaration (td : type_declaration) =
   check_attributes Declaration td.ptype_attributes;
   (match td.ptype_kind with
@@ -298,15 +305,15 @@ let spell spelling name =
 let word_of_constructor spelling name =
   spell spelling (String.uncapitalize_ascii name)
 
-let json_name type_name =
-  if String.equal type_name "t" then "json" else type_name ^ "_json"
+let shape_name type_name =
+  if String.equal type_name "t" then "shape" else type_name ^ "_shape"
 
-let lazy_name type_name = json_name type_name ^ "_lazy"
+let lazy_name type_name = shape_name type_name ^ "_lazy"
 
-let rec json_lid = function
-  | Lident n -> Lident (json_name n)
-  | Ldot (m, n) -> Ldot (m, json_name n)
-  | Lapply (a, b) -> Lapply (a, json_lid b)
+let rec shape_lid = function
+  | Lident n -> Lident (shape_name n)
+  | Ldot (m, n) -> Ldot (m, shape_name n)
+  | Lapply (a, b) -> Lapply (a, shape_lid b)
 
 (* A parameter's description, as the derived function's argument: a name no
    type's description has, so a type the parameter is named after is still
@@ -408,7 +415,7 @@ let rec desc env (ct : core_type) =
           [%expr Wiretype.uuid ()]
       (* The stdlib's scalars Wiretype has no description of would be read
          as a type named here or in a module, and fail as an unbound
-         [int32_json] or [Int32.json]. *)
+         [int32_shape] or [Int32.shape]. *)
       | Ptyp_constr ({ txt = Lident "int32"; _ }, []) ->
           Location.raise_errorf ~loc
             "wiretype: int32 has no description; write int, which holds every \
@@ -423,8 +430,8 @@ let rec desc env (ct : core_type) =
              the characters it may be"
       | Ptyp_constr ({ txt = Lident "bytes"; _ }, []) ->
           Location.raise_errorf ~loc
-            "wiretype: bytes has no description; write string, as a JSON \
-             string is text, or describe it with [@with d]"
+            "wiretype: bytes has no description; write string, as JSON and \
+             TOML hold text, or describe it with [@with d]"
       | Ptyp_constr ({ txt = Lident "list"; _ }, [ a ]) ->
           [%expr Wiretype.list [%e desc env a]]
       | Ptyp_constr ({ txt = Lident "array"; _ }, [ a ]) ->
@@ -448,10 +455,12 @@ let rec desc env (ct : core_type) =
              its description is reached through the one being made, a
              function where it takes parameters and a lazy one where not. *)
           if List.mem n env.parameterised then
-            B.eapply ~loc (B.evar ~loc (json_name n)) (List.map (desc env) args)
+            B.eapply ~loc
+              (B.evar ~loc (shape_name n))
+              (List.map (desc env) args)
           else [%expr Wiretype.rec' [%e B.evar ~loc (lazy_name n)]]
       | Ptyp_constr ({ txt; _ }, args) -> (
-          let f = B.pexp_ident ~loc { txt = json_lid txt; loc } in
+          let f = B.pexp_ident ~loc { txt = shape_lid txt; loc } in
           match args with
           | [] -> f
           | _ :: _ -> B.eapply ~loc f (List.map (desc env) args))
@@ -487,7 +496,8 @@ let rec desc env (ct : core_type) =
       | Ptyp_variant _ | Ptyp_package _ | Ptyp_extension _ | Ptyp_any
       | Ptyp_open _ ->
           Location.raise_errorf ~loc
-            "wiretype: this type has no JSON shape; describe it with [@with d]")
+            "wiretype: this type has no description; describe it with [@with d]"
+      )
 
 (* A list of pairs is a JSON list of two-item arrays unless it is asked to be
    a map, since which it is cannot be told from the type. *)
@@ -589,7 +599,11 @@ let check_bounds (ld : label_declaration) =
             match (literal lo, literal hi) with
             | Some (Whole x), Some (Whole y) -> Some (Int64.compare x y)
             | Some (Real x), Some (Real y) -> Some (Float.compare x y)
-            | _ -> None
+            | Some (Whole _), Some (Real _)
+            | Some (Real _), Some (Whole _)
+            | None, _
+            | _, None ->
+                None
           in
           let none_between =
             match order with
@@ -1164,7 +1178,10 @@ let body env ~code_path (td : type_declaration) =
         (List.map
            (variant_case env ~spelling ~tag:(Option.value tag ~default:"type"))
            cds)
-  | Ptype_abstract, Some { ptyp_desc = Ptyp_variant (rows, _, _); _ } ->
+  (* A variant described by hand is described as any type is. *)
+  | Ptype_abstract, Some ({ ptyp_desc = Ptyp_variant (rows, _, _); _ } as m)
+    when Option.is_none (Attribute.get A.ct_with m)
+         && not (Attribute.has_flag A.ct_dict m) ->
       cases_desc ~loc ~name ~kind ~doc ~tag
         (List.map (poly_case env ~spelling) rows)
   | Ptype_abstract, Some manifest ->
@@ -1174,12 +1191,12 @@ let body env ~code_path (td : type_declaration) =
       Location.raise_errorf ~loc
         "wiretype: %s is abstract; there is nothing to describe: write its \
          description by hand, as %s"
-        name (json_name name)
+        name (shape_name name)
   | Ptype_open, _ ->
       Location.raise_errorf ~loc
         "wiretype: an extensible type has no fixed shape; write its \
          description by hand, as %s"
-        (json_name name)
+        (shape_name name)
 
 let rec mentions names (ct : core_type) =
   match ct.ptyp_desc with
@@ -1247,7 +1264,7 @@ let str_type_decl ~ctxt (rec_flag, tds) =
     List.map
       (fun td ->
         [%stri
-          let [%p B.pvar ~loc (json_name td.ptype_name.txt)] =
+          let [%p B.pvar ~loc (shape_name td.ptype_name.txt)] =
             [%e with_params td (fun () -> derived td)]])
       tds
   else
@@ -1268,7 +1285,7 @@ let str_type_decl ~ctxt (rec_flag, tds) =
                    lazy [%e refused_or ~loc:td.ptype_loc (fun () -> derived td)]]
            else
              B.value_binding ~loc
-               ~pat:(B.pvar ~loc (json_name td.ptype_name.txt))
+               ~pat:(B.pvar ~loc (shape_name td.ptype_name.txt))
                ~expr:
                  (with_params td (fun () ->
                       [%expr Wiretype.rec' (lazy [%e derived td])])))
@@ -1282,7 +1299,7 @@ let str_type_decl ~ctxt (rec_flag, tds) =
             (List.map
                (fun td ->
                  B.value_binding ~loc
-                   ~pat:(B.pvar ~loc (json_name td.ptype_name.txt))
+                   ~pat:(B.pvar ~loc (shape_name td.ptype_name.txt))
                    ~expr:
                      [%expr
                        Wiretype.rec'
@@ -1327,7 +1344,7 @@ let sig_type_decl ~ctxt (_, tds) =
           in
           B.psig_value ~loc
             (B.value_description ~loc
-               ~name:{ txt = json_name td.ptype_name.txt; loc }
+               ~name:{ txt = shape_name td.ptype_name.txt; loc }
                ~type_:full ~prim:[]))
     tds
 
