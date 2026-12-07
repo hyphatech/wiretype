@@ -6,8 +6,8 @@ let print = function
 
 let () =
   print
-    (J.encode Account.account_json
+    (J.Json.encode Account.account_shape
        { id = 7; email = String.make 300 'a'; password = ""; balance = 0. });
-  print (J.encode J.number Float.nan);
-  print (J.encode J.string "\xff");
-  print (J.encode (J.map ~parse:String.length J.string) 3)
+  print (J.Json.encode J.number Float.nan);
+  print (J.Json.encode J.string "\xff");
+  print (J.Json.encode (J.map ~parse:String.length J.string) 3)

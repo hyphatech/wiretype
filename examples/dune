@@ -17,6 +17,9 @@
   absent
   unknown_members
   any_json
+  json_lines
+  toml_document
+  toml_config
   write
   refused
   to_value
@@ -43,3 +46,38 @@
  (deps
   (alias check))
  (action (progn)))
+
+; What each example prints, so one that compiles but no longer shows what
+; its page says is found by the tests. The printed Melange module is the
+; Melange suite's, which compiles and runs it, so its run is held only to
+; finish.
+
+(cram
+ (deps
+  quick_start.exe
+  text.exe
+  schemas.exe
+  by_hand.exe
+  deriver.exe
+  problems.exe
+  too_many.exe
+  strict.exe
+  absent.exe
+  unknown_members.exe
+  any_json.exe
+  json_lines.exe
+  toml_document.exe
+  toml_config.exe
+  write.exe
+  refused.exe
+  to_value.exe
+  nullable_twice.exe
+  bounds.exe
+  no_value.exe
+  kinds.exe
+  booking.exe
+  user_schemas.exe
+  loose.exe
+  zod.exe
+  melange.exe
+  walk.exe))

@@ -1,7 +1,7 @@
 module Value = struct
   include Value
 
-  let json = Shape.Value
+  let shape = Shape.Value
 end
 
 module Text = Text
@@ -13,19 +13,46 @@ module S = Shape
 
 type 'a t = 'a S.t
 
-let decode ?max_depth ?max_problems t s =
-  Decode.run ?max_depth ?max_problems t s
+module Json = struct
+  let decode ?max_depth ?max_problems t s =
+    Decode.run ?max_depth ?max_problems t s
 
-let encode = Encode.run
+  let encode ?indent t v = Encode.run ?indent t v
+
+  let decode_lines ?max_depth ?max_problems t text =
+    Decode.lines ?max_depth ?max_problems t text
+
+  let encode_line t v = Result.map (fun s -> s ^ "\n") (Encode.run t v)
+end
+
+module Toml = struct
+  let decode ?(max_depth = Toml_tree.default_depth)
+      ?(max_problems = Decode.default_max_problems) t text =
+    match Toml_tree.parse ~max_depth ~max_problems ~unheld:Kept text with
+    | Error problems -> Error problems
+    | Ok doc -> Toml_read.run ~max_depth ~max_problems t doc
+
+  let encode = Toml_write.run
+
+  module Document = Toml_document
+end
+
 let to_value = Decode.written
-let of_value t v = Decode.run t (Value.to_string v)
+let of_value t v = Decode.run ~placed:false t (Value.to_string v)
 let of_text = Decode.text
 
 (* What [encode] writes, [decode] reads, so a string it wrote reads back as
-   the text it holds. *)
+   the text it holds. Null, a list and an object have no text [of_text]
+   reads back as them. *)
 let to_text t v =
-  match encode t v with
+  match Encode.run t v with
   | Error u -> Error u
+  | Ok json
+    when String.equal json "null"
+         || String.length json > 0
+            && (Char.equal json.[0] '[' || Char.equal json.[0] '{') ->
+      Error
+        { Unwritable.at = []; code = Unspellable; message = Sentence.no_text }
   | Ok json when String.length json > 0 && Char.equal json.[0] '"' -> (
       match
         Decode.run S.(String { min_length = None; max_length = None }) json

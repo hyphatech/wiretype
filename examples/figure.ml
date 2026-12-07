@@ -16,7 +16,7 @@ let square =
     |> J.Object.finish)
     ~dec:(fun s -> Square s)
 
-let figure_json =
+let figure_shape =
   J.Object.map ~kind:"figure" Fun.id
   |> J.Object.case_mem "type" J.string ~enc:Fun.id
        ~enc_case:(function

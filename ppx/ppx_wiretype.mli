@@ -1,5 +1,5 @@
 (** [[@@deriving wiretype]]: a type's [Wiretype] description, as the value
-    [<name>_json] -- [json] for a type named [t] -- and in a signature its
+    [<name>_shape] -- [shape] for a type named [t] -- and in a signature its
     [val].
 
     Its documents, a page for each part:
@@ -54,14 +54,14 @@
       write instead. Each of these is the same by its stdlib module's name --
       [String.t], ['a List.t], [Stdlib.Int32.t] -- and the deriver, which reads
       only the name written, reads a module of one of these names declared here
-      as the stdlib's: its type is described with [[@with String.json]].
+      as the stdlib's: its type is described with [[@with String.shape]].
     - A [Ptime.t] is an instant ([Wiretype.instant]), an [Mtime.Span.t] or an
       [Mtime.span] a duration ([Wiretype.duration]), and a [Uuidm.t] a UUID
       ([Wiretype.uuid ()]); a module of one of these names declared here is read
       as Ptime's, Mtime's or Uuidm's.
     - A {b tuple} is a JSON array of exactly its items, each by its own
       description.
-    - Any other type [M.t] is described by [M.json], and [u] by [u_json]: a
+    - Any other type [M.t] is described by [M.shape], and [u] by [u_shape]: a
       [Wiretype.Value.t], by whatever alias it is written, is any JSON.
     - A [(key * value) list] marked [[@dict]] -- on its field, or on the type
       itself -- is a map ([Wiretype.dict]), which [[@min_properties]] and
@@ -73,7 +73,7 @@
     say nothing; a short name that is none of these is left to another deriver.
 
     A function, an object type and a variant constructor with more than one
-    argument have no JSON shape here, and neither has a case whose one argument
+    argument have no description here, and neither has a case whose one argument
     is a scalar, a time, a UUID, a list, an array, an option or a tuple, since a
     case is an object's members. Each is refused where it is written, with what
     to write instead -- an inline record, for a case: each refusal is an error

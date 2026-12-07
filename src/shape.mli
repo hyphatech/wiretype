@@ -81,7 +81,7 @@ type 'a enum = {
 }
 
 type 'a t =
-  | Null : 'a -> 'a t  (** JSON [null], read as the value *)
+  | Null : 'a -> 'a t  (** [null], read as the value; TOML has none *)
   | Bool : bool t
   | Int : int_bounds -> int t
   | Int64 : int64_bounds -> int64 t
@@ -90,22 +90,23 @@ type 'a t =
   | Enum : about * 'a enum -> 'a t
   | List : 'a elements -> 'a list t
   | Tuple : ('a, 'a) items -> 'a t
-      (** a JSON array of exactly its items, each of its own description *)
+      (** an array of exactly its items, each of its own description *)
   | Dict : ('k, 'v) dict -> ('k * 'v) list t
-      (** a JSON object read as a map: its members, in the document's order *)
+      (** an object, or a TOML table, read as a map: its members, in the
+          document's order *)
   | Nullable : 'a t -> 'a option t  (** the description, or [null] *)
   | Object : about * 'o obj -> 'o t
   | Any : about * 'a any -> 'a t
   | Map : about * ('a, 'b) map -> 'b t
-  | Value : Value.t t  (** any JSON *)
+  | Value : Value.t t  (** any value, of either format *)
   | Rec : 'a t Lazy.t -> 'a t  (** a description of itself *)
 
 and 'a elements = { elt : 'a t; min_items : int option; max_items : int option }
 
 and ('k, 'v) dict = {
   key : 'k t;
-      (** a member's name, read as the JSON string it is written as, and written
-          as one *)
+      (** a member's name, read as the string it is written as, and written as
+          one *)
   value : 'v t;
   min_properties : int option;
   max_properties : int option;
@@ -190,7 +191,7 @@ and 'a any = {
   object_ : 'a t option;
   pick : ('a -> 'a t) option;  (** the description a value is written by *)
 }
-(** A value that is one of several JSON sorts, a description per sort. *)
+(** A value that is one of several sorts, a description per sort. *)
 
 and ('a, 'b) map = {
   format : format option;

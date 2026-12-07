@@ -1,14 +1,14 @@
 ---
 title: What it does not do
+description: "What wiretype leaves to other libraries."
 ---
 
-wiretype describes JSON, reads it and writes it. These it leaves to
+wiretype describes JSON and TOML, reads them and writes them. These it leaves to
 something else:
 
-- Keep members an object does not describe. A member an object does not
-  describe is skipped, or, with `Object.error_unknown`, a problem.
-- Indent its output. What it writes is minified.
-- Say where a problem is by line and column; it says by path.
+- Keep members an object does not describe in the value it reads. Such a
+  member is skipped, or, with `Object.error_unknown`, a problem; only
+  `Toml.Document.write` keeps one, in the file it edits.
 - Read a document as it arrives, or one larger than memory.
 - Write a 64-bit integer as a string. An integer past 2^53 is one a
   JavaScript client cannot hold exactly; an id that may be larger

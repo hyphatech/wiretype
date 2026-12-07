@@ -2,7 +2,7 @@ module J = Wiretype
 
 let () =
   match
-    J.encode Account.account_json
+    J.Json.encode Account.account_shape
       {
         id = 7;
         email = "ada@example.com";

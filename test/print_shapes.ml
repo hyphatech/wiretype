@@ -6,6 +6,24 @@
 
 module S = Wiretype.Schema
 
+(* Schemas built by hand, which no description walks to, so no row of the
+   server's reads them: the browser's runner holds them alone. *)
+let by_hand =
+  S.
+    [
+      ("Banded", Integer { Number.any with above = Some 0.; below = Some 10. });
+      ( "Twice",
+        Union [ Integer { Number.any with max = Some 5. }; Number Number.any ]
+      );
+    ]
+
+(* The rows' own shapes, which the browser's runner reads its rows by. *)
+let rows =
+  [
+    ("ShapeRows", Fixtures.Shapes.P Fixtures.Rows.shape_rows);
+    ("KindRows", Fixtures.Shapes.P Fixtures.Rows.kind_rows);
+  ]
+
 let () =
   let ctx = S.create () in
   let named =
@@ -15,7 +33,7 @@ let () =
         match S.walk ctx S.Encode ~at:name shape with
         | S.Ref _ -> None
         | root -> Some (name, root))
-      Fixtures.Shapes.all
+      (Fixtures.Shapes.all @ rows)
   in
   (match S.errors ctx with
   | [] -> ()
@@ -27,4 +45,4 @@ let () =
        ~header:
          "Printed by wiretype from test/fixtures/shapes.ml. Do not edit: run \
           dune promote."
-       (S.components ctx @ named))
+       (S.components ctx @ named @ by_hand))

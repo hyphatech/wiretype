@@ -11,18 +11,20 @@ type code =
           {!Wiretype.any} with no [enc] *)
   | Unspellable
       (** a value its kind cannot write: a date past the year 9999; or any
-          value, where its description is only itself *)
+          value, where its description is only itself; or what TOML cannot
+          write: a null, a document that is not a table *)
   | Not_utf8  (** text that is not UTF-8, which no JSON reader takes *)
   | Repeated_member
       (** a member, or a map's name, written twice (RFC 7493 §2.3) *)
   | Name_not_text  (** a map's name its key's description writes as no text *)
   | Too_deep
-      (** nested past what {!Wiretype.decode} reads by default: at the first 16
-          segments of its path, a place the value has, where a deeper path would
-          be a line no log keeps; its sentence says how many levels below *)
+      (** nested past what {!Wiretype.Json.decode} reads by default: at the
+          first 16 segments of its path, a place the value has, where a deeper
+          path would be a line no log keeps; its sentence says how many levels
+          below *)
   | Out_of_bounds
       (** a value outside a bound its description states -- a least or a most, a
-          multiple, a length or a count -- which {!Wiretype.decode} would
+          multiple, a length or a count -- which {!Wiretype.Json.decode} would
           refuse: its sentence is the one a reader says, which names the bound
       *)
 

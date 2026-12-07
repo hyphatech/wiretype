@@ -55,10 +55,15 @@ end
 
 (* JavaScript's own, where OCaml's standard library has no word for it. *)
 external char_code_at : string -> int -> float = "charCodeAt" [@@mel.send]
-external code_point_at : string -> int -> float = "codePointAt" [@@mel.send]
 external is_integer : float -> bool = "isInteger" [@@mel.scope "Number"]
 external is_finite : float -> bool = "isFinite" [@@mel.scope "Number"]
 external js_string : float -> string = "String"
+
+(* A whole double as a BigInt, whose text is its digits exactly. *)
+type bigint
+
+external bigint : float -> bigint = "BigInt"
+external bigint_string : bigint -> string = "String"
 
 external set_utc_full_year : Js.Date.t -> float -> float -> float -> float
   = "setUTCFullYear"
@@ -77,6 +82,19 @@ external utc_seconds : Js.Date.t -> float = "getUTCSeconds" [@@mel.send]
 
 external utc_milliseconds : Js.Date.t -> float = "getUTCMilliseconds"
 [@@mel.send]
+
+(* An object's own member, never one it inherits: [constructor] is no member
+   of [{}]. *)
+external has_own : 'a Js.Dict.t -> string -> bool = "hasOwn"
+[@@mel.scope "Object"]
+
+(* An object made with no prototype, the only one this module passes. *)
+external object_create : unit Js.null -> 'a Js.Dict.t = "create"
+[@@mel.scope "Object"]
+
+(* An object that inherits nothing, so [__proto__] set on it is a member of
+   its own, as JSON.parse makes one. *)
+let bare () = object_create Js.null
 
 external url_can_parse : string -> bool = "canParse" [@@mel.scope "URL"]
 external to_lower_case : string -> string = "toLowerCase" [@@mel.send]
@@ -408,8 +426,8 @@ end = struct
       c = 56. || c = 57. || c = 97. || c = 98. || c = 65. || c = 66.
     in
     let special =
-      s = "00000000-0000-0000-0000-000000000000"
-      || s = "ffffffff-ffff-ffff-ffff-ffffffffffff"
+      String.equal s "00000000-0000-0000-0000-000000000000"
+      || String.equal s "ffffffff-ffff-ffff-ffff-ffffffffffff"
     in
     shaped
     &&
@@ -440,16 +458,27 @@ module Wire = struct
 
   exception Enough
 
+  (* Raised past [max_depth], which ends the reading or the writing as the
+     server's does. *)
+  exception Deep
+
   type ctx = {
     mutable problems : Problem.t list;
     mutable listed : int;
     limit : int;
+    mutable depth : int;  (** the lists and objects the place is inside *)
   }
 
   type 'a reader = ctx -> path -> Js.Json.t -> 'a option
   type 'a writer = ctx -> path -> 'a -> Js.Json.t option
 
-  let create () = { problems = []; listed = 0; limit = 100 }
+  let create () = { problems = []; listed = 0; limit = 100; depth = 0 }
+
+  (* How deep a document may nest, as the server reads and writes one by
+     default; and how much of a path past it is said, as the server cuts
+     one, so the two place it alike. *)
+  let max_depth = 512
+  let shown = 16
 
   (* A code point a path quotes, as the server does: one that would end a log
      line or reorder the text around it. *)
@@ -460,16 +489,20 @@ module Wire = struct
     || (u >= 0x2066 && u <= 0x2069)
 
   let plain name =
-    name <> ""
+    (not (String.equal name ""))
     &&
     let ok = ref true in
     Array.iter
       (fun ch ->
-        let c = code_point_at ch 0 in
         ok :=
           !ok
-          && (alpha c || digit c || c = 95. || c = 45. || c = 36.
-             || (c >= 128. && not (invisible (int_of_float c)))))
+          &&
+          match Js.String.codePointAt ~index:0 ch with
+          | None -> false
+          | Some u ->
+              let c = float_of_int u in
+              alpha c || digit c || u = 95 || u = 45 || u = 36
+              || (u >= 128 && not (invisible u)))
       (js_array_from name);
     !ok
 
@@ -478,18 +511,20 @@ module Wire = struct
     let b = ref "\"" in
     Array.iter
       (fun ch ->
-        let c = int_of_float (code_point_at ch 0) in
         b :=
           !b
           ^
-          if c = 34 then "\\\""
-          else if c = 92 then "\\\\"
-          else if c = 10 then "\\n"
-          else if c = 13 then "\\r"
-          else if c = 9 then "\\t"
-          else if c < 0x20 || c = 0x7F || invisible c then
-            "\\u" ^ pad_start (to_lower_case (to_radix c 16)) 4 "0"
-          else ch)
+          match Js.String.codePointAt ~index:0 ch with
+          | None -> ch
+          | Some c ->
+              if c = 34 then "\\\""
+              else if c = 92 then "\\\\"
+              else if c = 10 then "\\n"
+              else if c = 13 then "\\r"
+              else if c = 9 then "\\t"
+              else if c < 0x20 || c = 0x7F || invisible c then
+                "\\u" ^ pad_start (to_lower_case (to_radix c 16)) 4 "0"
+              else ch)
       (js_array_from name);
     !b ^ "\""
 
@@ -497,7 +532,7 @@ module Wire = struct
     let b = ref "" in
     let name n =
       if plain n then (
-        if !b <> "" then b := !b ^ ".";
+        if not (String.equal !b "") then b := !b ^ ".";
         b := !b ^ n)
       else b := !b ^ "[" ^ quoted n ^ "]"
     in
@@ -511,11 +546,51 @@ module Wire = struct
       (List.rev path);
     !b
 
+  let member o name = if has_own o name then Js.Dict.get o name else None
+
   let report ctx path code message =
     if ctx.listed >= ctx.limit then raise Enough;
     ctx.problems <-
       { Problem.at = path_to_string path; code; message } :: ctx.problems;
     ctx.listed <- ctx.listed + 1
+
+  (* A list or an object entered, past which the reading or writing stops.
+     The count is the context's, not the path's, so it costs nothing a
+     level. *)
+  let nested ctx path (f : unit -> 'a) : 'a =
+    if ctx.depth >= max_depth then (
+      let below = List.length path - shown in
+      let rec drop n l =
+        match l with _ :: rest when n > 0 -> drop (n - 1) rest | l -> l
+      in
+      report ctx (drop below path) Too_deep
+        ("This is nested more than " ^ string_of_int max_depth ^ " deep"
+        ^
+        if below <= 0 then "."
+        else
+          ", " ^ string_of_int below
+          ^ (if below = 1 then " level" else " levels")
+          ^ " below here.");
+      raise Deep)
+    else (
+      ctx.depth <- ctx.depth + 1;
+      let r = f () in
+      ctx.depth <- ctx.depth - 1;
+      r)
+
+  (* Any value, held to the depth as any other: what the browser holds as
+     JSON it never reads, but the server would refuse it. *)
+  let rec within ctx path j =
+    match Js.Json.classify j with
+    | JSONArray items ->
+        nested ctx path (fun () ->
+            Array.iteri (fun i x -> within ctx (Index i :: path) x) items)
+    | JSONObject o ->
+        nested ctx path (fun () ->
+            Array.iter
+              (fun (name, x) -> within ctx (Member name :: path) x)
+              (Js.Dict.entries o))
+    | JSONString _ | JSONNumber _ | JSONTrue | JSONFalse | JSONNull -> ()
 
   let sort_found j =
     match Js.Json.classify j with
@@ -611,8 +686,8 @@ module Wire = struct
           else [])
         multiple_of
 
-  let whole_bounds ~min ~max ~multiple_of f =
-    number_bounds ~min ~max ~above:None ~below:None ~multiple_of:None f
+  let whole_bounds ~min ~max ~above ~below ~multiple_of f =
+    number_bounds ~min ~max ~above ~below ~multiple_of:None f
     @ some
         (fun m ->
           if Float.rem f m <> 0. then
@@ -675,7 +750,10 @@ module Wire = struct
   (* ---------------------------------------------------------------- *)
   (* Readers *)
 
-  let any : Js.Json.t reader = fun _ _ j -> Some j
+  let any : Js.Json.t reader =
+   fun ctx path j ->
+    within ctx path j;
+    Some j
 
   let null : unit reader =
    fun ctx path j ->
@@ -708,7 +786,7 @@ module Wire = struct
 
   (* A whole number as a float, which holds one exactly to 2^53: past it the
      browser cannot tell which whole number it is, as Zod cannot. *)
-  let whole ?min ?max ?multiple_of () : float reader =
+  let whole ?min ?max ?above ?below ?multiple_of () : float reader =
    fun ctx path j ->
     match Js.Json.classify j with
     | JSONNumber f ->
@@ -718,16 +796,19 @@ module Wire = struct
           None)
         else if Float.abs f >= 9007199254740992. then
           past_type ctx path (f < 0.) "a whole number here"
-        else checked ctx path f (whole_bounds ~min ~max ~multiple_of f)
+        else
+          checked ctx path f
+            (whole_bounds ~min ~max ~above ~below ~multiple_of f)
     | _ -> mismatch ctx path "a whole number" j
 
   (* An integer whose bounds lie within 32 bits, which Melange's int holds. *)
-  let int ?min ?max ?multiple_of () : int reader =
+  let int ?min ?max ?above ?below ?multiple_of () : int reader =
    fun ctx path j ->
     match
       whole
         ?min:(Option.map float_of_int min)
         ?max:(Option.map float_of_int max)
+        ?above ?below
         ?multiple_of:(Option.map float_of_int multiple_of)
         () ctx path j
     with
@@ -924,36 +1005,38 @@ module Wire = struct
             None)
     | _ -> mismatch ctx path ("one of " ^ either (quoted ())) j
 
+  (* Every item, where each was read or written. *)
+  let all (items : 'a option array) : 'a array option =
+    Option.map Array.of_list
+      (Array.fold_right
+         (fun item rest ->
+           match (item, rest) with
+           | Some v, Some vs -> Some (v :: vs)
+           | (Some _ | None), _ -> None)
+         items (Some []))
+
   let array ?min_items ?max_items (elt : 'a reader) : 'a array reader =
    fun ctx path j ->
     match Js.Json.classify j with
     | JSONArray items ->
-        let failed = ref false in
-        let out =
-          Array.mapi
-            (fun i x ->
-              match elt ctx (Index i :: path) x with
-              | Some v -> v
-              | None ->
-                  failed := true;
-                  Obj.magic 0)
-            items
-        in
-        let within =
-          checked ctx path ()
-            (count_bounds "item" ~min:min_items ~max:max_items
-               (Array.length items))
-        in
-        if !failed || Option.is_none within then None else Some out
+        nested ctx path (fun () ->
+            let out =
+              Array.mapi (fun i x -> elt ctx (Index i :: path) x) items
+            in
+            let within =
+              checked ctx path ()
+                (count_bounds "item" ~min:min_items ~max:max_items
+                   (Array.length items))
+            in
+            Option.bind within (fun () -> all out))
     | _ -> mismatch ctx path "a list" j
 
   (* A list of exactly [n] items, each read by the printed code at its
      index. *)
-  let tuple n : Js.Json.t array reader =
-   fun ctx path j ->
+  let tuple n ctx path j (read : Js.Json.t array -> 'a option) : 'a option =
     match Js.Json.classify j with
     | JSONArray items ->
-        if Array.length items = n then Some items
+        if Array.length items = n then nested ctx path (fun () -> read items)
         else (
           report ctx path
             (if Array.length items < n then Too_few else Too_many)
@@ -961,57 +1044,52 @@ module Wire = struct
           None)
     | _ -> mismatch ctx path "a list" j
 
-  let members : Js.Json.t Js.Dict.t reader =
-   fun ctx path j ->
+  (* An object's members, read by the printed code inside its depth. *)
+  let members ctx path j (read : Js.Json.t Js.Dict.t -> 'a option) : 'a option =
     match Js.Json.classify j with
-    | JSONObject o -> Some o
+    | JSONObject o -> nested ctx path (fun () -> read o)
     | _ -> mismatch ctx path "an object" j
 
   (* A map's members in the document's order, each name read by the key's
      description as the text it is, with what is wrong with a name said at
-     the name. A key read as one another was is a name given twice. *)
-  let dict ?min_properties ?max_properties (key : 'k reader) (value : 'v reader)
-      : ('k * 'v) array reader =
+     the name. A key written as one another was is a name given twice: two
+     names a kind reads alike, as a UUID in either case. *)
+  let dict ?min_properties ?max_properties (key : 'k reader) (spell : 'k writer)
+      (value : 'v reader) : ('k * 'v) array reader =
    fun ctx path j ->
-    match members ctx path j with
-    | None -> None
-    | Some o ->
-        let failed = ref false in
-        let seen = Js.Dict.empty () in
-        let out =
-          Array.map
-            (fun (name, x) ->
-              let at = Member name :: path in
-              match key ctx (Name name :: path) (Js.Json.string name) with
-              | None ->
-                  failed := true;
-                  Obj.magic 0
-              | Some k ->
-                  let spelling = Js.Json.stringify (Obj.magic k) in
-                  if Option.is_some (Js.Dict.get seen spelling) then (
-                    report ctx at Repeated_member
-                      "This member is given more than once.";
-                    failed := true;
-                    Obj.magic 0)
-                  else (
-                    Js.Dict.set seen spelling true;
-                    match value ctx at x with
-                    | Some v -> (k, v)
-                    | None ->
-                        failed := true;
-                        Obj.magic 0))
-            (Js.Dict.entries o)
-        in
-        let within =
-          checked ctx path ()
-            (count_bounds "member" ~min:min_properties ~max:max_properties
-               (Array.length out))
-        in
-        if !failed || Option.is_none within then None else Some out
+    members ctx path j @@ fun o ->
+    let seen = bare () in
+    let entries = Js.Dict.entries o in
+    let out =
+      Array.map
+        (fun (name, x) ->
+          let at = Member name :: path in
+          match key ctx (Name name :: path) (Js.Json.string name) with
+          | None -> None
+          | Some k ->
+              let spelling =
+                Option.fold ~none:name ~some:Js.Json.stringify
+                  (spell (create ()) path k)
+              in
+              if has_own seen spelling then (
+                report ctx at Repeated_member
+                  "This member is given more than once.";
+                None)
+              else (
+                Js.Dict.set seen spelling true;
+                match value ctx at x with Some v -> Some (k, v) | None -> None))
+        entries
+    in
+    let within =
+      checked ctx path ()
+        (count_bounds "member" ~min:min_properties ~max:max_properties
+           (Array.length entries))
+    in
+    Option.bind within (fun () -> all out)
 
   (* A member the object requires. *)
   let required (read : 'a reader) ctx path o name : 'a option =
-    match Js.Dict.get o name with
+    match member o name with
     | Some x -> read ctx (Member name :: path) x
     | None ->
         report ctx (Member name :: path) Required "This is required.";
@@ -1019,13 +1097,13 @@ module Wire = struct
 
   (* A member that may be left out: [Some None] when it is. *)
   let optional (read : 'a reader) ctx path o name : 'a option option =
-    match Js.Dict.get o name with
+    match member o name with
     | Some x -> Option.map Option.some (read ctx (Member name :: path) x)
     | None -> Some None
 
   (* A member that may be left out or null, as [opt_mem] reads one. *)
   let optional_or_null (read : 'a reader) ctx path o name : 'a option option =
-    match Js.Dict.get o name with
+    match member o name with
     | Some x -> (
         match Js.Json.classify x with
         | JSONNull -> Some None
@@ -1041,17 +1119,46 @@ module Wire = struct
             "This is not a member this object has.")
       (Js.Dict.keys o)
 
-  (* A union's tag, as the JSON text it is, or [absent]'s where it is left
-     out. *)
-  let tag ctx path o name ~absent : string option =
-    match Js.Dict.get o name with
-    | Some x -> Some (Js.Json.stringify x)
+  (* A union's tag, or [absent]'s where it is left out. *)
+  let tag ctx path o name ~absent : Js.Json.t option =
+    match member o name with
+    | Some x -> Some x
     | None -> (
         match absent with
         | Some t -> Some t
         | None ->
             report ctx (Member name :: path) Required "This is required.";
             None)
+
+  (* Whether a tag is a case's: a number by its value, as the server compares
+     one, and a list or an object by the text JavaScript writes for it. *)
+  let same a b =
+    match (Js.Json.classify a, Js.Json.classify b) with
+    | JSONString x, JSONString y -> String.equal x y
+    | JSONNumber x, JSONNumber y -> Float.equal x y
+    | JSONTrue, JSONTrue | JSONFalse, JSONFalse | JSONNull, JSONNull -> true
+    | (JSONArray _ | JSONObject _), (JSONArray _ | JSONObject _) ->
+        String.equal (Js.Json.stringify a) (Js.Json.stringify b)
+    | ( ( JSONString _ | JSONNumber _ | JSONTrue | JSONFalse | JSONNull
+        | JSONArray _ | JSONObject _ ),
+        _ ) ->
+        false
+
+  (* Of a hand-built union's alternatives of one sort, the first that reads
+     the value with no problem, as JSON Schema's anyOf takes any; where none
+     does, the last one's problems. *)
+  let first (reads : 'a reader list) : 'a reader =
+   fun ctx path j ->
+    let rec go = function
+      | [] -> None
+      | [ last ] -> last ctx path j
+      | read :: rest -> (
+          let trial = { (create ()) with depth = ctx.depth } in
+          match read trial path j with
+          | Some v when List.is_empty trial.problems -> Some v
+          | Some _ | None | (exception (Deep | Enough)) -> go rest)
+    in
+    go reads
 
   let unknown_tag ctx path name tags =
     report ctx (Member name :: path) Unknown_word (one_of tags);
@@ -1066,6 +1173,7 @@ module Wire = struct
   (* What a reading ends with: every problem, in the document's order. *)
   let finish ctx result =
     match result () with
+    | exception Deep -> Error (List.rev ctx.problems)
     | exception Enough ->
         Error
           (List.rev
@@ -1113,7 +1221,11 @@ module Wire = struct
   (* ---------------------------------------------------------------- *)
   (* Writers *)
 
-  let w_any : Js.Json.t writer = fun _ _ j -> Some j
+  let w_any : Js.Json.t writer =
+   fun ctx path j ->
+    within ctx path j;
+    Some j
+
   let w_null : unit writer = fun _ _ () -> Some Js.Json.null
   let w_bool : bool writer = fun _ _ b -> Some (Js.Json.boolean b)
 
@@ -1121,13 +1233,27 @@ module Wire = struct
    fun ctx path f ->
     if not (is_finite f) then (
       report ctx path Malformed "This number is not finite.";
+      None
+      (* JavaScript writes a whole number below 10^21 in digits, the
+         fewest that read back as it, padded with zeros: past 2^53 they may
+         be no double exactly, which the server refuses to read. *))
+    else if
+      is_integer f
+      && Js.Math.abs_float f >= 9007199254740992.
+      && Js.Math.abs_float f < 1e21
+      && not (String.equal (js_string f) (bigint_string (bigint f)))
+    then (
+      report ctx path
+        (if f < 0. then Too_small else Too_large)
+        "A number cannot hold this whole number exactly; describe it as an \
+         int64.";
       None)
     else
       Option.map Js.Json.number
         (checked ctx path f
            (number_bounds ~min ~max ~above ~below ~multiple_of f))
 
-  let w_whole ?min ?max ?multiple_of () : float writer =
+  let w_whole ?min ?max ?above ?below ?multiple_of () : float writer =
    fun ctx path f ->
     if not (is_integer f) then (
       report ctx path Unexpected_type
@@ -1137,13 +1263,15 @@ module Wire = struct
       past_type ctx path (f < 0.) "a whole number here"
     else
       Option.map Js.Json.number
-        (checked ctx path f (whole_bounds ~min ~max ~multiple_of f))
+        (checked ctx path f
+           (whole_bounds ~min ~max ~above ~below ~multiple_of f))
 
-  let w_int ?min ?max ?multiple_of () : int writer =
+  let w_int ?min ?max ?above ?below ?multiple_of () : int writer =
    fun ctx path n ->
     w_whole
       ?min:(Option.map float_of_int min)
       ?max:(Option.map float_of_int max)
+      ?above ?below
       ?multiple_of:(Option.map float_of_int multiple_of)
       () ctx path (float_of_int n)
 
@@ -1219,6 +1347,7 @@ module Wire = struct
 
   let w_array ?min_items ?max_items (elt : 'a writer) : 'a array writer =
    fun ctx path items ->
+    nested ctx path @@ fun () ->
     let failed = ref false in
     let out =
       Array.mapi
@@ -1237,17 +1366,16 @@ module Wire = struct
     if !failed || Option.is_none within then None else Some (Js.Json.array out)
 
   (* A tuple's items, each written by the printed code at its index. *)
-  let w_tuple (items : Js.Json.t option array) =
-    if Array.for_all Option.is_some items then
-      Some (Js.Json.array (Array.map (fun j -> Option.get j) items))
-    else None
+  let w_tuple ctx path (write : unit -> Js.Json.t option array) =
+    nested ctx path @@ fun () -> Option.map Js.Json.array (all (write ()))
 
   let w_dict ?min_properties ?max_properties (key : 'k writer)
       (value : 'v writer) : ('k * 'v) array writer =
    fun ctx path items ->
+    nested ctx path @@ fun () ->
     let failed = ref false in
-    let seen = Js.Dict.empty () in
-    let out = Js.Dict.empty () in
+    let seen = bare () in
+    let out = bare () in
     Array.iter
       (fun (k, v) ->
         match key ctx path k with
@@ -1259,7 +1387,7 @@ module Wire = struct
                 failed := true
             | Some name -> (
                 let at = Member name :: path in
-                if Option.is_some (Js.Dict.get seen name) then (
+                if has_own seen name then (
                   report ctx at Repeated_member
                     "This member is given more than once.";
                   failed := true)
@@ -1278,8 +1406,11 @@ module Wire = struct
 
   (* An object's members as the printed code writes them: [None] is a member
      left out, [Some (name, None)] one that could not be written. *)
-  let w_object (members : (string * Js.Json.t option) option array) =
-    let out = Js.Dict.empty () in
+  let w_object ctx path
+      (write : unit -> (string * Js.Json.t option) option array) =
+    nested ctx path @@ fun () ->
+    let members = write () in
+    let out = bare () in
     let failed = ref false in
     Array.iter
       (function
@@ -1331,6 +1462,25 @@ and account_input = { name : string; password : string; }
 
 and account = { id : Uuid.t option; name : string; }
 
+and inherited_input = { constructor : string; to_string : float option; }
+
+and inherited = { constructor : string; to_string : float option; }
+
+(* {doc|A " alone, a comment's (* and {| opening, and *) its end.|doc} *)
+and awkward = { effect_ : bool; (* {doc|Said "effect".|doc} *) id : bool; empty : bool; a_js_b : bool; far : float; many : float; }
+
+and step = | W1e_06 | W9007199254740994
+
+and row_problem = { at : string; code : string; }
+
+and shape_row_input = { shape : string; text : string; problems : row_problem array option; written : string option; melange : row_problem array option; melange_written : string option; }
+
+and shape_row = { shape : string; text : string; problems : row_problem array option; written : string option; melange : row_problem array option; melange_written : string option; }
+
+and kind_row_input = { text : string; server : bool; zod : Js.Json.t option; melange : bool option; }
+
+and kind_row = { text : string; server : bool; zod : Js.Json.t option; melange : bool option; }
+
 and either = | Number of float | String of string
 
 and answer = | None | Some | Ok | Error
@@ -1347,6 +1497,8 @@ and spots_item = { name : string; level : spots_item_level; }
 and maybe_spot_value_level = | Debug | Info | In_progress
 
 and maybe_spot_value = { name : string; level : maybe_spot_value_level; }
+
+and twice = | Number of float | Number_2 of float
 
 and scores = (scores_key * float) array
 
@@ -1382,6 +1534,14 @@ and ipv4 = string
 
 and ipv6 = string
 
+and counts = (string * float) array
+
+and shape_rows = shape_row array
+
+and kind_rows = (string * kind_row array) array
+
+and banded = float
+
 (* The stdlib's constructors again, after the types: a word above may be
    None, Some, Ok or Error, and the code below means the stdlib's. A
    word's own is reached through its type, as every reader names it. *)
@@ -1390,35 +1550,53 @@ type ('a, 'e) stdlib_result = ('a, 'e) Stdlib.Result.t = Ok of 'a | Error of 'e
 
 (* ---- Reading ---- *)
 
-let rec read_order_line_input : order_line_input Wire.reader = fun ctx path j -> (fun ctx path j -> match Wire.members ctx path j with | None -> None | Some o -> let m_sku = Wire.required (Wire.string ()) ctx path o {js|sku|js} in let m_quantity = Wire.required (Wire.int ~min:(1) ~max:(99) ()) ctx path o {js|quantity|js} in let m_note = Wire.optional_or_null (Wire.string ~max_length:(4) ()) ctx path o {js|note|js} in let m_price = Wire.required (Wire.number ~min:(0.) ()) ctx path o {js|price|js} in let m_tags = Wire.required (Wire.array ~max_items:(2) (Wire.string ())) ctx path o {js|tags|js} in let m_placed = Wire.required (Wire.instant ()) ctx path o {js|placed|js} in let m_id = Wire.required (Wire.uuid ()) ctx path o {js|id|js} in let m_day = Wire.required (Wire.date ()) ctx path o {js|day|js} in let m_ttl = Wire.required (Wire.duration ()) ctx path o {js|ttl|js} in match (m_sku, m_quantity, m_note, m_price, m_tags, m_placed, m_id, m_day, m_ttl) with | (Some m_sku, Some m_quantity, Some m_note, Some m_price, Some m_tags, Some m_placed, Some m_id, Some m_day, Some m_ttl) -> Some (({ sku = m_sku; quantity = m_quantity; note = m_note; price = m_price; tags = m_tags; placed = m_placed; id = m_id; day = m_day; ttl = m_ttl; } : order_line_input)) | _ -> None) ctx path j
+let rec read_order_line_input : order_line_input Wire.reader = fun ctx path j -> (fun ctx path j -> Wire.members ctx path j (fun o -> let m_sku = Wire.required (Wire.string ()) ctx path o {js|sku|js} in let m_quantity = Wire.required (Wire.int ~min:(1) ~max:(99) ()) ctx path o {js|quantity|js} in let m_note = Wire.optional_or_null (Wire.string ~max_length:(4) ()) ctx path o {js|note|js} in let m_price = Wire.required (Wire.number ~min:(0.) ()) ctx path o {js|price|js} in let m_tags = Wire.required (Wire.array ~max_items:(2) (Wire.string ())) ctx path o {js|tags|js} in let m_placed = Wire.required (Wire.instant ()) ctx path o {js|placed|js} in let m_id = Wire.required (Wire.uuid ()) ctx path o {js|id|js} in let m_day = Wire.required (Wire.date ()) ctx path o {js|day|js} in let m_ttl = Wire.required (Wire.duration ()) ctx path o {js|ttl|js} in (match m_sku with | None -> None | Some m_sku -> (match m_quantity with | None -> None | Some m_quantity -> (match m_note with | None -> None | Some m_note -> (match m_price with | None -> None | Some m_price -> (match m_tags with | None -> None | Some m_tags -> (match m_placed with | None -> None | Some m_placed -> (match m_id with | None -> None | Some m_id -> (match m_day with | None -> None | Some m_day -> (match m_ttl with | None -> None | Some m_ttl -> Some (({ sku = m_sku; quantity = m_quantity; note = m_note; price = m_price; tags = m_tags; placed = m_placed; id = m_id; day = m_day; ttl = m_ttl; } : order_line_input))))))))))))) ctx path j
 
-and read_order_line : order_line Wire.reader = fun ctx path j -> (fun ctx path j -> match Wire.members ctx path j with | None -> None | Some o -> let m_sku = Wire.required (Wire.string ()) ctx path o {js|sku|js} in let m_quantity = Wire.required (Wire.int ~min:(1) ~max:(99) ()) ctx path o {js|quantity|js} in let m_note = Wire.optional (Wire.string ~max_length:(4) ()) ctx path o {js|note|js} in let m_price = Wire.required (Wire.number ~min:(0.) ()) ctx path o {js|price|js} in let m_tags = Wire.required (Wire.array ~max_items:(2) (Wire.string ())) ctx path o {js|tags|js} in let m_placed = Wire.required (Wire.instant ()) ctx path o {js|placed|js} in let m_id = Wire.required (Wire.uuid ()) ctx path o {js|id|js} in let m_day = Wire.required (Wire.date ()) ctx path o {js|day|js} in let m_ttl = Wire.required (Wire.duration ()) ctx path o {js|ttl|js} in match (m_sku, m_quantity, m_note, m_price, m_tags, m_placed, m_id, m_day, m_ttl) with | (Some m_sku, Some m_quantity, Some m_note, Some m_price, Some m_tags, Some m_placed, Some m_id, Some m_day, Some m_ttl) -> Some (({ sku = m_sku; quantity = m_quantity; note = m_note; price = m_price; tags = m_tags; placed = m_placed; id = m_id; day = m_day; ttl = m_ttl; } : order_line)) | _ -> None) ctx path j
+and read_order_line : order_line Wire.reader = fun ctx path j -> (fun ctx path j -> Wire.members ctx path j (fun o -> let m_sku = Wire.required (Wire.string ()) ctx path o {js|sku|js} in let m_quantity = Wire.required (Wire.int ~min:(1) ~max:(99) ()) ctx path o {js|quantity|js} in let m_note = Wire.optional (Wire.string ~max_length:(4) ()) ctx path o {js|note|js} in let m_price = Wire.required (Wire.number ~min:(0.) ()) ctx path o {js|price|js} in let m_tags = Wire.required (Wire.array ~max_items:(2) (Wire.string ())) ctx path o {js|tags|js} in let m_placed = Wire.required (Wire.instant ()) ctx path o {js|placed|js} in let m_id = Wire.required (Wire.uuid ()) ctx path o {js|id|js} in let m_day = Wire.required (Wire.date ()) ctx path o {js|day|js} in let m_ttl = Wire.required (Wire.duration ()) ctx path o {js|ttl|js} in (match m_sku with | None -> None | Some m_sku -> (match m_quantity with | None -> None | Some m_quantity -> (match m_note with | None -> None | Some m_note -> (match m_price with | None -> None | Some m_price -> (match m_tags with | None -> None | Some m_tags -> (match m_placed with | None -> None | Some m_placed -> (match m_id with | None -> None | Some m_id -> (match m_day with | None -> None | Some m_day -> (match m_ttl with | None -> None | Some m_ttl -> Some (({ sku = m_sku; quantity = m_quantity; note = m_note; price = m_price; tags = m_tags; placed = m_placed; id = m_id; day = m_day; ttl = m_ttl; } : order_line))))))))))))) ctx path j
 
-and read_settings : settings Wire.reader = fun ctx path j -> (fun ctx path j -> match Wire.members ctx path j with | None -> None | Some o -> let m_level = Wire.required (Wire.enum [|{js|debug|js}; {js|info|js}; {js|in-progress|js}|] (fun w -> if String.equal w {js|debug|js} then Some (Debug : settings_level) else if String.equal w {js|info|js} then Some (Info : settings_level) else if String.equal w {js|in-progress|js} then Some (In_progress : settings_level) else None)) ctx path o {js|level|js} in let m_ratio = Wire.required (Wire.number ~above:(0.) ~below:(1.) ()) ctx path o {js|ratio|js} in let m_step = Wire.required (Wire.int ~min:(0) ~max:(100) ~multiple_of:(5) ()) ctx path o {js|step|js} in let m_amount = Wire.required (Wire.number ~multiple_of:(0.01) ()) ctx path o {js|amount|js} in let m_count = Wire.optional (Wire.whole ()) ctx path o {js|count|js} in let m_big = Wire.required (Wire.whole ()) ctx path o {js|big|js} in Wire.unknown ctx path o [|{js|level|js}; {js|ratio|js}; {js|step|js}; {js|amount|js}; {js|count|js}; {js|big|js}|]; match (m_level, m_ratio, m_step, m_amount, m_count, m_big) with | (Some m_level, Some m_ratio, Some m_step, Some m_amount, Some m_count, Some m_big) -> Some (({ level = m_level; ratio = m_ratio; step = m_step; amount = m_amount; count = m_count; big = m_big; } : settings)) | _ -> None) ctx path j
+and read_settings : settings Wire.reader = fun ctx path j -> (fun ctx path j -> Wire.members ctx path j (fun o -> let m_level = Wire.required (Wire.enum [|{js|debug|js}; {js|info|js}; {js|in-progress|js}|] (fun w -> if String.equal w {js|debug|js} then Some (Debug : settings_level) else if String.equal w {js|info|js} then Some (Info : settings_level) else if String.equal w {js|in-progress|js} then Some (In_progress : settings_level) else None)) ctx path o {js|level|js} in let m_ratio = Wire.required (Wire.number ~above:(0.) ~below:(1.) ()) ctx path o {js|ratio|js} in let m_step = Wire.required (Wire.int ~min:(0) ~max:(100) ~multiple_of:(5) ()) ctx path o {js|step|js} in let m_amount = Wire.required (Wire.number ~multiple_of:(0.01) ()) ctx path o {js|amount|js} in let m_count = Wire.optional (Wire.whole ()) ctx path o {js|count|js} in let m_big = Wire.required (Wire.whole ()) ctx path o {js|big|js} in Wire.unknown ctx path o [|{js|level|js}; {js|ratio|js}; {js|step|js}; {js|amount|js}; {js|count|js}; {js|big|js}|]; (match m_level with | None -> None | Some m_level -> (match m_ratio with | None -> None | Some m_ratio -> (match m_step with | None -> None | Some m_step -> (match m_amount with | None -> None | Some m_amount -> (match m_count with | None -> None | Some m_count -> (match m_big with | None -> None | Some m_big -> Some (({ level = m_level; ratio = m_ratio; step = m_step; amount = m_amount; count = m_count; big = m_big; } : settings)))))))))) ctx path j
 
-and read_shape : shape Wire.reader = fun ctx path j -> (fun ctx path j -> match Wire.members ctx path j with | None -> None | Some o -> (match Wire.tag ctx path o {js|kind|js} ~absent:(Some {js|"dot"|js}) with | None -> None | Some t -> if String.equal t {js|"circle"|js} then (let m_radius = Wire.required (Wire.number ()) ctx path o {js|radius|js} in match (m_radius) with | (Some m_radius) -> Some ((Circle { radius = m_radius; } : shape)) | _ -> None) else if String.equal t {js|"square"|js} then (let m_side = Wire.required (Wire.number ()) ctx path o {js|side|js} in match (m_side) with | (Some m_side) -> Some ((Square { side = m_side; } : shape)) | _ -> None) else if String.equal t {js|"dot"|js} then (Some (Dot : shape)) else Wire.unknown_tag ctx path {js|kind|js} [{js|"circle"|js}; {js|"square"|js}; {js|"dot"|js}])) ctx path j
+and read_shape : shape Wire.reader = fun ctx path j -> (fun ctx path j -> Wire.members ctx path j (fun o -> match Wire.tag ctx path o {js|kind|js} ~absent:(Some (Js.Json.string {js|dot|js})) with | None -> None | Some t -> if Wire.same t (Js.Json.string {js|circle|js}) then (let m_radius = Wire.required (Wire.number ()) ctx path o {js|radius|js} in (match m_radius with | None -> None | Some m_radius -> Some ((Circle { radius = m_radius; } : shape)))) else if Wire.same t (Js.Json.string {js|square|js}) then (let m_side = Wire.required (Wire.number ()) ctx path o {js|side|js} in (match m_side with | None -> None | Some m_side -> Some ((Square { side = m_side; } : shape)))) else if Wire.same t (Js.Json.string {js|dot|js}) then (Some (Dot : shape)) else Wire.unknown_tag ctx path {js|kind|js} [{js|"circle"|js}; {js|"square"|js}; {js|"dot"|js}])) ctx path j
 
-and read_tree : tree Wire.reader = fun ctx path j -> (fun ctx path j -> match Wire.members ctx path j with | None -> None | Some o -> let m_value = Wire.required (Wire.whole ()) ctx path o {js|value|js} in let m_children = Wire.required (Wire.array read_tree) ctx path o {js|children|js} in match (m_value, m_children) with | (Some m_value, Some m_children) -> Some (({ value = m_value; children = m_children; } : tree)) | _ -> None) ctx path j
+and read_tree : tree Wire.reader = fun ctx path j -> (fun ctx path j -> Wire.members ctx path j (fun o -> let m_value = Wire.required (Wire.whole ()) ctx path o {js|value|js} in let m_children = Wire.required (Wire.array read_tree) ctx path o {js|children|js} in (match m_value with | None -> None | Some m_value -> (match m_children with | None -> None | Some m_children -> Some (({ value = m_value; children = m_children; } : tree)))))) ctx path j
 
-and read_box : box Wire.reader = fun ctx path j -> (fun ctx path j -> match Wire.members ctx path j with | None -> None | Some o -> let m_kind = Wire.required (Wire.string ()) ctx path o {js|type|js} in let m_first_name = Wire.required (Wire.string ()) ctx path o {js|first-name|js} in let m_at = Wire.required (fun ctx path j -> match Wire.members ctx path j with | None -> None | Some o -> let m_x = Wire.required (Wire.number ()) ctx path o {js|x|js} in let m_y = Wire.required (Wire.number ()) ctx path o {js|y|js} in match (m_x, m_y) with | (Some m_x, Some m_y) -> Some (({ x = m_x; y = m_y; } : box_at)) | _ -> None) ctx path o {js|at|js} in match (m_kind, m_first_name, m_at) with | (Some m_kind, Some m_first_name, Some m_at) -> Some (({ kind = m_kind; first_name = m_first_name; at = m_at; } : box)) | _ -> None) ctx path j
+and read_box : box Wire.reader = fun ctx path j -> (fun ctx path j -> Wire.members ctx path j (fun o -> let m_kind = Wire.required (Wire.string ()) ctx path o {js|type|js} in let m_first_name = Wire.required (Wire.string ()) ctx path o {js|first-name|js} in let m_at = Wire.required (fun ctx path j -> Wire.members ctx path j (fun o -> let m_x = Wire.required (Wire.number ()) ctx path o {js|x|js} in let m_y = Wire.required (Wire.number ()) ctx path o {js|y|js} in (match m_x with | None -> None | Some m_x -> (match m_y with | None -> None | Some m_y -> Some (({ x = m_x; y = m_y; } : box_at)))))) ctx path o {js|at|js} in (match m_kind with | None -> None | Some m_kind -> (match m_first_name with | None -> None | Some m_first_name -> (match m_at with | None -> None | Some m_at -> Some (({ kind = m_kind; first_name = m_first_name; at = m_at; } : box))))))) ctx path j
 
-and read_account_input : account_input Wire.reader = fun ctx path j -> (fun ctx path j -> match Wire.members ctx path j with | None -> None | Some o -> let m_name = Wire.required (Wire.string ()) ctx path o {js|name|js} in let m_password = Wire.required (Wire.string ()) ctx path o {js|password|js} in match (m_name, m_password) with | (Some m_name, Some m_password) -> Some (({ name = m_name; password = m_password; } : account_input)) | _ -> None) ctx path j
+and read_account_input : account_input Wire.reader = fun ctx path j -> (fun ctx path j -> Wire.members ctx path j (fun o -> let m_name = Wire.required (Wire.string ()) ctx path o {js|name|js} in let m_password = Wire.required (Wire.string ()) ctx path o {js|password|js} in (match m_name with | None -> None | Some m_name -> (match m_password with | None -> None | Some m_password -> Some (({ name = m_name; password = m_password; } : account_input)))))) ctx path j
 
-and read_account : account Wire.reader = fun ctx path j -> (fun ctx path j -> match Wire.members ctx path j with | None -> None | Some o -> let m_id = Wire.optional (Wire.uuid ()) ctx path o {js|id|js} in let m_name = Wire.required (Wire.string ()) ctx path o {js|name|js} in match (m_id, m_name) with | (Some m_id, Some m_name) -> Some (({ id = m_id; name = m_name; } : account)) | _ -> None) ctx path j
+and read_account : account Wire.reader = fun ctx path j -> (fun ctx path j -> Wire.members ctx path j (fun o -> let m_id = Wire.optional (Wire.uuid ()) ctx path o {js|id|js} in let m_name = Wire.required (Wire.string ()) ctx path o {js|name|js} in (match m_id with | None -> None | Some m_id -> (match m_name with | None -> None | Some m_name -> Some (({ id = m_id; name = m_name; } : account)))))) ctx path j
 
-and read_either : either Wire.reader = fun ctx path j -> (fun ctx path j -> match Js.Json.classify j with | JSONNumber _ -> Option.map (fun x -> (Number x : either)) ((Wire.whole ()) ctx path j) | JSONString _ -> Option.map (fun x -> (String x : either)) ((Wire.string ()) ctx path j) | _ -> Wire.mismatch ctx path {js|a number or text|js} j) ctx path j
+and read_inherited_input : inherited_input Wire.reader = fun ctx path j -> (fun ctx path j -> Wire.members ctx path j (fun o -> let m_constructor = Wire.required (Wire.string ()) ctx path o {js|constructor|js} in let m_to_string = Wire.optional_or_null (Wire.whole ()) ctx path o {js|toString|js} in (match m_constructor with | None -> None | Some m_constructor -> (match m_to_string with | None -> None | Some m_to_string -> Some (({ constructor = m_constructor; to_string = m_to_string; } : inherited_input)))))) ctx path j
+
+and read_inherited : inherited Wire.reader = fun ctx path j -> (fun ctx path j -> Wire.members ctx path j (fun o -> let m_constructor = Wire.required (Wire.string ()) ctx path o {js|constructor|js} in let m_to_string = Wire.optional (Wire.whole ()) ctx path o {js|toString|js} in (match m_constructor with | None -> None | Some m_constructor -> (match m_to_string with | None -> None | Some m_to_string -> Some (({ constructor = m_constructor; to_string = m_to_string; } : inherited)))))) ctx path j
+
+and read_awkward : awkward Wire.reader = fun ctx path j -> (fun ctx path j -> Wire.members ctx path j (fun o -> let m_effect_ = Wire.required Wire.bool ctx path o {js|effect|js} in let m_id = Wire.required Wire.bool ctx path o {js|'id|js} in let m_empty = Wire.required Wire.bool ctx path o {js|!!|js} in let m_a_js_b = Wire.required Wire.bool ctx path o ({js|a|j|js} ^ {js|s}b|js}) in let m_far = Wire.required (Wire.number ~max:(1e+21) ()) ctx path o {js|far|js} in let m_many = Wire.required (Wire.whole ()) ctx path o {js|many|js} in (match m_effect_ with | None -> None | Some m_effect_ -> (match m_id with | None -> None | Some m_id -> (match m_empty with | None -> None | Some m_empty -> (match m_a_js_b with | None -> None | Some m_a_js_b -> (match m_far with | None -> None | Some m_far -> (match m_many with | None -> None | Some m_many -> Some (({ effect_ = m_effect_; id = m_id; empty = m_empty; a_js_b = m_a_js_b; far = m_far; many = m_many; } : awkward)))))))))) ctx path j
+
+and read_step : step Wire.reader = fun ctx path j -> (fun ctx path j -> Wire.members ctx path j (fun o -> match Wire.tag ctx path o {js|at|js} ~absent:None with | None -> None | Some t -> if Wire.same t (Js.Json.number (1e-06)) then (Some (W1e_06 : step)) else if Wire.same t (Js.Json.number (9007199254740994.)) then (Some (W9007199254740994 : step)) else Wire.unknown_tag ctx path {js|at|js} [{js|1e-06|js}; {js|9007199254740994|js}])) ctx path j
+
+and read_row_problem : row_problem Wire.reader = fun ctx path j -> (fun ctx path j -> Wire.members ctx path j (fun o -> let m_at = Wire.required (Wire.string ()) ctx path o {js|at|js} in let m_code = Wire.required (Wire.string ()) ctx path o {js|code|js} in (match m_at with | None -> None | Some m_at -> (match m_code with | None -> None | Some m_code -> Some (({ at = m_at; code = m_code; } : row_problem)))))) ctx path j
+
+and read_shape_row_input : shape_row_input Wire.reader = fun ctx path j -> (fun ctx path j -> Wire.members ctx path j (fun o -> let m_shape = Wire.required (Wire.string ()) ctx path o {js|shape|js} in let m_text = Wire.required (Wire.string ()) ctx path o {js|text|js} in let m_problems = Wire.optional (Wire.array read_row_problem) ctx path o {js|problems|js} in let m_written = Wire.optional_or_null (Wire.string ()) ctx path o {js|written|js} in let m_melange = Wire.optional_or_null (Wire.array read_row_problem) ctx path o {js|melange|js} in let m_melange_written = Wire.optional_or_null (Wire.string ()) ctx path o {js|melange_written|js} in Wire.unknown ctx path o [|{js|shape|js}; {js|text|js}; {js|problems|js}; {js|written|js}; {js|melange|js}; {js|melange_written|js}|]; (match m_shape with | None -> None | Some m_shape -> (match m_text with | None -> None | Some m_text -> (match m_problems with | None -> None | Some m_problems -> (match m_written with | None -> None | Some m_written -> (match m_melange with | None -> None | Some m_melange -> (match m_melange_written with | None -> None | Some m_melange_written -> Some (({ shape = m_shape; text = m_text; problems = m_problems; written = m_written; melange = m_melange; melange_written = m_melange_written; } : shape_row_input)))))))))) ctx path j
+
+and read_shape_row : shape_row Wire.reader = fun ctx path j -> (fun ctx path j -> Wire.members ctx path j (fun o -> let m_shape = Wire.required (Wire.string ()) ctx path o {js|shape|js} in let m_text = Wire.required (Wire.string ()) ctx path o {js|text|js} in let m_problems = Wire.optional (Wire.array read_row_problem) ctx path o {js|problems|js} in let m_written = Wire.optional (Wire.string ()) ctx path o {js|written|js} in let m_melange = Wire.optional (Wire.array read_row_problem) ctx path o {js|melange|js} in let m_melange_written = Wire.optional (Wire.string ()) ctx path o {js|melange_written|js} in Wire.unknown ctx path o [|{js|shape|js}; {js|text|js}; {js|problems|js}; {js|written|js}; {js|melange|js}; {js|melange_written|js}|]; (match m_shape with | None -> None | Some m_shape -> (match m_text with | None -> None | Some m_text -> (match m_problems with | None -> None | Some m_problems -> (match m_written with | None -> None | Some m_written -> (match m_melange with | None -> None | Some m_melange -> (match m_melange_written with | None -> None | Some m_melange_written -> Some (({ shape = m_shape; text = m_text; problems = m_problems; written = m_written; melange = m_melange; melange_written = m_melange_written; } : shape_row)))))))))) ctx path j
+
+and read_kind_row_input : kind_row_input Wire.reader = fun ctx path j -> (fun ctx path j -> Wire.members ctx path j (fun o -> let m_text = Wire.required (Wire.string ()) ctx path o {js|text|js} in let m_server = Wire.required Wire.bool ctx path o {js|server|js} in let m_zod = Wire.optional Wire.any ctx path o {js|zod|js} in let m_melange = Wire.optional_or_null Wire.bool ctx path o {js|melange|js} in Wire.unknown ctx path o [|{js|text|js}; {js|server|js}; {js|zod|js}; {js|melange|js}|]; (match m_text with | None -> None | Some m_text -> (match m_server with | None -> None | Some m_server -> (match m_zod with | None -> None | Some m_zod -> (match m_melange with | None -> None | Some m_melange -> Some (({ text = m_text; server = m_server; zod = m_zod; melange = m_melange; } : kind_row_input)))))))) ctx path j
+
+and read_kind_row : kind_row Wire.reader = fun ctx path j -> (fun ctx path j -> Wire.members ctx path j (fun o -> let m_text = Wire.required (Wire.string ()) ctx path o {js|text|js} in let m_server = Wire.required Wire.bool ctx path o {js|server|js} in let m_zod = Wire.optional Wire.any ctx path o {js|zod|js} in let m_melange = Wire.optional Wire.bool ctx path o {js|melange|js} in Wire.unknown ctx path o [|{js|text|js}; {js|server|js}; {js|zod|js}; {js|melange|js}|]; (match m_text with | None -> None | Some m_text -> (match m_server with | None -> None | Some m_server -> (match m_zod with | None -> None | Some m_zod -> (match m_melange with | None -> None | Some m_melange -> Some (({ text = m_text; server = m_server; zod = m_zod; melange = m_melange; } : kind_row)))))))) ctx path j
+
+and read_either : either Wire.reader = fun ctx path j -> (fun ctx path j -> match Js.Json.classify j with | JSONNumber _ -> (fun ctx path j -> Option.map (fun x -> (Number x : either)) ((Wire.whole ()) ctx path j)) ctx path j | JSONString _ -> (fun ctx path j -> Option.map (fun x -> (String x : either)) ((Wire.string ()) ctx path j)) ctx path j | _ -> Wire.mismatch ctx path {js|a number or text|js} j) ctx path j
 
 and read_answer : answer Wire.reader = fun ctx path j -> (Wire.enum [|{js|none|js}; {js|some|js}; {js|ok|js}; {js|error|js}|] (fun w -> if String.equal w {js|none|js} then Some (None : answer) else if String.equal w {js|some|js} then Some (Some : answer) else if String.equal w {js|ok|js} then Some (Ok : answer) else if String.equal w {js|error|js} then Some (Error : answer) else None)) ctx path j
 
-and read_scores : scores Wire.reader = fun ctx path j -> (Wire.dict ~max_properties:(2) (Wire.enum [|{js|debug|js}; {js|info|js}; {js|in-progress|js}|] (fun w -> if String.equal w {js|debug|js} then Some (Debug : scores_key) else if String.equal w {js|info|js} then Some (Info : scores_key) else if String.equal w {js|in-progress|js} then Some (In_progress : scores_key) else None)) (Wire.whole ())) ctx path j
+and read_scores : scores Wire.reader = fun ctx path j -> (Wire.dict ~max_properties:(2) (Wire.enum [|{js|debug|js}; {js|info|js}; {js|in-progress|js}|] (fun w -> if String.equal w {js|debug|js} then Some (Debug : scores_key) else if String.equal w {js|info|js} then Some (Info : scores_key) else if String.equal w {js|in-progress|js} then Some (In_progress : scores_key) else None)) (Wire.w_enum (fun (v : scores_key) -> match v with | Debug -> {js|debug|js} | Info -> {js|info|js} | In_progress -> {js|in-progress|js})) (Wire.whole ())) ctx path j
 
-and read_pair : pair Wire.reader = fun ctx path j -> (fun ctx path j -> match Wire.tuple 3 ctx path j with | None -> None | Some items -> let i0 = (Wire.string ()) ctx (Wire.Index 0 :: path) items.(0) in let i1 = (Wire.whole ()) ctx (Wire.Index 1 :: path) items.(1) in let i2 = Wire.bool ctx (Wire.Index 2 :: path) items.(2) in match (i0, i1, i2) with | (Some i0, Some i1, Some i2) -> Some (i0, i1, i2) | _ -> None) ctx path j
+and read_pair : pair Wire.reader = fun ctx path j -> (fun ctx path j -> Wire.tuple 3 ctx path j (fun items -> let i0 = (Wire.string ()) ctx (Wire.Index 0 :: path) items.(0) in let i1 = (Wire.whole ()) ctx (Wire.Index 1 :: path) items.(1) in let i2 = Wire.bool ctx (Wire.Index 2 :: path) items.(2) in (match i0 with | None -> None | Some i0 -> (match i1 with | None -> None | Some i1 -> (match i2 with | None -> None | Some i2 -> Some ((i0, i1, i2))))))) ctx path j
 
 and read_maybe : maybe Wire.reader = fun ctx path j -> (Wire.nullable (Wire.whole ())) ctx path j
 
-and read_spots : spots Wire.reader = fun ctx path j -> (Wire.array (fun ctx path j -> match Wire.members ctx path j with | None -> None | Some o -> let m_name = Wire.required (Wire.string ()) ctx path o {js|name|js} in let m_level = Wire.required (Wire.enum [|{js|debug|js}; {js|info|js}; {js|in-progress|js}|] (fun w -> if String.equal w {js|debug|js} then Some (Debug : spots_item_level) else if String.equal w {js|info|js} then Some (Info : spots_item_level) else if String.equal w {js|in-progress|js} then Some (In_progress : spots_item_level) else None)) ctx path o {js|level|js} in match (m_name, m_level) with | (Some m_name, Some m_level) -> Some (({ name = m_name; level = m_level; } : spots_item)) | _ -> None)) ctx path j
+and read_spots : spots Wire.reader = fun ctx path j -> (Wire.array (fun ctx path j -> Wire.members ctx path j (fun o -> let m_name = Wire.required (Wire.string ()) ctx path o {js|name|js} in let m_level = Wire.required (Wire.enum [|{js|debug|js}; {js|info|js}; {js|in-progress|js}|] (fun w -> if String.equal w {js|debug|js} then Some (Debug : spots_item_level) else if String.equal w {js|info|js} then Some (Info : spots_item_level) else if String.equal w {js|in-progress|js} then Some (In_progress : spots_item_level) else None)) ctx path o {js|level|js} in (match m_name with | None -> None | Some m_name -> (match m_level with | None -> None | Some m_level -> Some (({ name = m_name; level = m_level; } : spots_item))))))) ctx path j
 
-and read_maybe_spot : maybe_spot Wire.reader = fun ctx path j -> (Wire.nullable (fun ctx path j -> match Wire.members ctx path j with | None -> None | Some o -> let m_name = Wire.required (Wire.string ()) ctx path o {js|name|js} in let m_level = Wire.required (Wire.enum [|{js|debug|js}; {js|info|js}; {js|in-progress|js}|] (fun w -> if String.equal w {js|debug|js} then Some (Debug : maybe_spot_value_level) else if String.equal w {js|info|js} then Some (Info : maybe_spot_value_level) else if String.equal w {js|in-progress|js} then Some (In_progress : maybe_spot_value_level) else None)) ctx path o {js|level|js} in match (m_name, m_level) with | (Some m_name, Some m_level) -> Some (({ name = m_name; level = m_level; } : maybe_spot_value)) | _ -> None)) ctx path j
+and read_maybe_spot : maybe_spot Wire.reader = fun ctx path j -> (Wire.nullable (fun ctx path j -> Wire.members ctx path j (fun o -> let m_name = Wire.required (Wire.string ()) ctx path o {js|name|js} in let m_level = Wire.required (Wire.enum [|{js|debug|js}; {js|info|js}; {js|in-progress|js}|] (fun w -> if String.equal w {js|debug|js} then Some (Debug : maybe_spot_value_level) else if String.equal w {js|info|js} then Some (Info : maybe_spot_value_level) else if String.equal w {js|in-progress|js} then Some (In_progress : maybe_spot_value_level) else None)) ctx path o {js|level|js} in (match m_name with | None -> None | Some m_name -> (match m_level with | None -> None | Some m_level -> Some (({ name = m_name; level = m_level; } : maybe_spot_value))))))) ctx path j
 
 and read_anything : anything Wire.reader = fun ctx path j -> Wire.any ctx path j
 
@@ -1444,23 +1622,51 @@ and read_ipv4 : ipv4 Wire.reader = fun ctx path j -> (Wire.ipv4 ()) ctx path j
 
 and read_ipv6 : ipv6 Wire.reader = fun ctx path j -> (Wire.ipv6 ()) ctx path j
 
+and read_counts : counts Wire.reader = fun ctx path j -> (Wire.dict (Wire.string ()) (Wire.w_string ()) (Wire.whole ())) ctx path j
+
+and read_shape_rows : shape_rows Wire.reader = fun ctx path j -> (Wire.array read_shape_row) ctx path j
+
+and read_kind_rows : kind_rows Wire.reader = fun ctx path j -> (Wire.dict (Wire.string ()) (Wire.w_string ()) (Wire.array read_kind_row)) ctx path j
+
+and read_banded : banded Wire.reader = fun ctx path j -> (Wire.whole ~above:(0.) ~below:(10.) ()) ctx path j
+
+and read_twice : twice Wire.reader = fun ctx path j -> (fun ctx path j -> match Js.Json.classify j with | JSONNumber _ -> Wire.first [(fun ctx path j -> Option.map (fun x -> (Number x : twice)) ((Wire.whole ~max:(5.) ()) ctx path j)); (fun ctx path j -> Option.map (fun x -> (Number_2 x : twice)) ((Wire.number ()) ctx path j))] ctx path j | _ -> Wire.mismatch ctx path {js|a number|js} j) ctx path j
+
 (* ---- Writing ---- *)
 
-let rec write_order_line_input : order_line_input Wire.writer = fun ctx path v -> (fun ctx path (v : order_line_input) -> Wire.w_object [|Some ({js|sku|js}, (Wire.w_string ()) ctx (Wire.Member {js|sku|js} :: path) v.sku); Some ({js|quantity|js}, (Wire.w_int ~min:(1) ~max:(99) ()) ctx (Wire.Member {js|quantity|js} :: path) v.quantity); (match v.note with None -> None | Some x -> Some ({js|note|js}, (Wire.w_string ~max_length:(4) ()) ctx (Wire.Member {js|note|js} :: path) x)); Some ({js|price|js}, (Wire.w_number ~min:(0.) ()) ctx (Wire.Member {js|price|js} :: path) v.price); Some ({js|tags|js}, (Wire.w_array ~max_items:(2) (Wire.w_string ())) ctx (Wire.Member {js|tags|js} :: path) v.tags); Some ({js|placed|js}, (Wire.w_instant ()) ctx (Wire.Member {js|placed|js} :: path) v.placed); Some ({js|id|js}, (Wire.w_uuid ()) ctx (Wire.Member {js|id|js} :: path) v.id); Some ({js|day|js}, (Wire.w_date ()) ctx (Wire.Member {js|day|js} :: path) v.day); Some ({js|ttl|js}, (Wire.w_duration ()) ctx (Wire.Member {js|ttl|js} :: path) v.ttl)|]) ctx path v
+let rec write_order_line_input : order_line_input Wire.writer = fun ctx path v -> (fun ctx path (v : order_line_input) -> Wire.w_object ctx path (fun () -> [|Some ({js|sku|js}, (Wire.w_string ()) ctx (Wire.Member {js|sku|js} :: path) v.sku); Some ({js|quantity|js}, (Wire.w_int ~min:(1) ~max:(99) ()) ctx (Wire.Member {js|quantity|js} :: path) v.quantity); (match v.note with None -> None | Some x -> Some ({js|note|js}, (Wire.w_string ~max_length:(4) ()) ctx (Wire.Member {js|note|js} :: path) x)); Some ({js|price|js}, (Wire.w_number ~min:(0.) ()) ctx (Wire.Member {js|price|js} :: path) v.price); Some ({js|tags|js}, (Wire.w_array ~max_items:(2) (Wire.w_string ())) ctx (Wire.Member {js|tags|js} :: path) v.tags); Some ({js|placed|js}, (Wire.w_instant ()) ctx (Wire.Member {js|placed|js} :: path) v.placed); Some ({js|id|js}, (Wire.w_uuid ()) ctx (Wire.Member {js|id|js} :: path) v.id); Some ({js|day|js}, (Wire.w_date ()) ctx (Wire.Member {js|day|js} :: path) v.day); Some ({js|ttl|js}, (Wire.w_duration ()) ctx (Wire.Member {js|ttl|js} :: path) v.ttl)|])) ctx path v
 
-and write_order_line : order_line Wire.writer = fun ctx path v -> (fun ctx path (v : order_line) -> Wire.w_object [|Some ({js|sku|js}, (Wire.w_string ()) ctx (Wire.Member {js|sku|js} :: path) v.sku); Some ({js|quantity|js}, (Wire.w_int ~min:(1) ~max:(99) ()) ctx (Wire.Member {js|quantity|js} :: path) v.quantity); (match v.note with None -> None | Some x -> Some ({js|note|js}, (Wire.w_string ~max_length:(4) ()) ctx (Wire.Member {js|note|js} :: path) x)); Some ({js|price|js}, (Wire.w_number ~min:(0.) ()) ctx (Wire.Member {js|price|js} :: path) v.price); Some ({js|tags|js}, (Wire.w_array ~max_items:(2) (Wire.w_string ())) ctx (Wire.Member {js|tags|js} :: path) v.tags); Some ({js|placed|js}, (Wire.w_instant ()) ctx (Wire.Member {js|placed|js} :: path) v.placed); Some ({js|id|js}, (Wire.w_uuid ()) ctx (Wire.Member {js|id|js} :: path) v.id); Some ({js|day|js}, (Wire.w_date ()) ctx (Wire.Member {js|day|js} :: path) v.day); Some ({js|ttl|js}, (Wire.w_duration ()) ctx (Wire.Member {js|ttl|js} :: path) v.ttl)|]) ctx path v
+and write_order_line : order_line Wire.writer = fun ctx path v -> (fun ctx path (v : order_line) -> Wire.w_object ctx path (fun () -> [|Some ({js|sku|js}, (Wire.w_string ()) ctx (Wire.Member {js|sku|js} :: path) v.sku); Some ({js|quantity|js}, (Wire.w_int ~min:(1) ~max:(99) ()) ctx (Wire.Member {js|quantity|js} :: path) v.quantity); (match v.note with None -> None | Some x -> Some ({js|note|js}, (Wire.w_string ~max_length:(4) ()) ctx (Wire.Member {js|note|js} :: path) x)); Some ({js|price|js}, (Wire.w_number ~min:(0.) ()) ctx (Wire.Member {js|price|js} :: path) v.price); Some ({js|tags|js}, (Wire.w_array ~max_items:(2) (Wire.w_string ())) ctx (Wire.Member {js|tags|js} :: path) v.tags); Some ({js|placed|js}, (Wire.w_instant ()) ctx (Wire.Member {js|placed|js} :: path) v.placed); Some ({js|id|js}, (Wire.w_uuid ()) ctx (Wire.Member {js|id|js} :: path) v.id); Some ({js|day|js}, (Wire.w_date ()) ctx (Wire.Member {js|day|js} :: path) v.day); Some ({js|ttl|js}, (Wire.w_duration ()) ctx (Wire.Member {js|ttl|js} :: path) v.ttl)|])) ctx path v
 
-and write_settings : settings Wire.writer = fun ctx path v -> (fun ctx path (v : settings) -> Wire.w_object [|Some ({js|level|js}, (Wire.w_enum (fun (v : settings_level) -> match v with | Debug -> {js|debug|js} | Info -> {js|info|js} | In_progress -> {js|in-progress|js})) ctx (Wire.Member {js|level|js} :: path) v.level); Some ({js|ratio|js}, (Wire.w_number ~above:(0.) ~below:(1.) ()) ctx (Wire.Member {js|ratio|js} :: path) v.ratio); Some ({js|step|js}, (Wire.w_int ~min:(0) ~max:(100) ~multiple_of:(5) ()) ctx (Wire.Member {js|step|js} :: path) v.step); Some ({js|amount|js}, (Wire.w_number ~multiple_of:(0.01) ()) ctx (Wire.Member {js|amount|js} :: path) v.amount); (match v.count with None -> None | Some x -> Some ({js|count|js}, (Wire.w_whole ()) ctx (Wire.Member {js|count|js} :: path) x)); Some ({js|big|js}, (Wire.w_whole ()) ctx (Wire.Member {js|big|js} :: path) v.big)|]) ctx path v
+and write_settings : settings Wire.writer = fun ctx path v -> (fun ctx path (v : settings) -> Wire.w_object ctx path (fun () -> [|Some ({js|level|js}, (Wire.w_enum (fun (v : settings_level) -> match v with | Debug -> {js|debug|js} | Info -> {js|info|js} | In_progress -> {js|in-progress|js})) ctx (Wire.Member {js|level|js} :: path) v.level); Some ({js|ratio|js}, (Wire.w_number ~above:(0.) ~below:(1.) ()) ctx (Wire.Member {js|ratio|js} :: path) v.ratio); Some ({js|step|js}, (Wire.w_int ~min:(0) ~max:(100) ~multiple_of:(5) ()) ctx (Wire.Member {js|step|js} :: path) v.step); Some ({js|amount|js}, (Wire.w_number ~multiple_of:(0.01) ()) ctx (Wire.Member {js|amount|js} :: path) v.amount); (match v.count with None -> None | Some x -> Some ({js|count|js}, (Wire.w_whole ()) ctx (Wire.Member {js|count|js} :: path) x)); Some ({js|big|js}, (Wire.w_whole ()) ctx (Wire.Member {js|big|js} :: path) v.big)|])) ctx path v
 
-and write_shape : shape Wire.writer = fun ctx path v -> (fun ctx path (v : shape) -> match v with | Circle r -> Wire.w_object [|Some ({js|kind|js}, Some (Js.Json.string {js|circle|js})); Some ({js|radius|js}, (Wire.w_number ()) ctx (Wire.Member {js|radius|js} :: path) r.radius)|] | Square r -> Wire.w_object [|Some ({js|kind|js}, Some (Js.Json.string {js|square|js})); Some ({js|side|js}, (Wire.w_number ()) ctx (Wire.Member {js|side|js} :: path) r.side)|] | Dot -> Wire.w_object [|Some ({js|kind|js}, Some (Js.Json.string {js|dot|js}))|]) ctx path v
+and write_shape : shape Wire.writer = fun ctx path v -> (fun ctx path (v : shape) -> match v with | Circle r -> Wire.w_object ctx path (fun () -> [|Some ({js|kind|js}, Some (Js.Json.string {js|circle|js})); Some ({js|radius|js}, (Wire.w_number ()) ctx (Wire.Member {js|radius|js} :: path) r.radius)|]) | Square r -> Wire.w_object ctx path (fun () -> [|Some ({js|kind|js}, Some (Js.Json.string {js|square|js})); Some ({js|side|js}, (Wire.w_number ()) ctx (Wire.Member {js|side|js} :: path) r.side)|]) | Dot -> Wire.w_object ctx path (fun () -> [|Some ({js|kind|js}, Some (Js.Json.string {js|dot|js}))|])) ctx path v
 
-and write_tree : tree Wire.writer = fun ctx path v -> (fun ctx path (v : tree) -> Wire.w_object [|Some ({js|value|js}, (Wire.w_whole ()) ctx (Wire.Member {js|value|js} :: path) v.value); Some ({js|children|js}, (Wire.w_array write_tree) ctx (Wire.Member {js|children|js} :: path) v.children)|]) ctx path v
+and write_tree : tree Wire.writer = fun ctx path v -> (fun ctx path (v : tree) -> Wire.w_object ctx path (fun () -> [|Some ({js|value|js}, (Wire.w_whole ()) ctx (Wire.Member {js|value|js} :: path) v.value); Some ({js|children|js}, (Wire.w_array write_tree) ctx (Wire.Member {js|children|js} :: path) v.children)|])) ctx path v
 
-and write_box : box Wire.writer = fun ctx path v -> (fun ctx path (v : box) -> Wire.w_object [|Some ({js|type|js}, (Wire.w_string ()) ctx (Wire.Member {js|type|js} :: path) v.kind); Some ({js|first-name|js}, (Wire.w_string ()) ctx (Wire.Member {js|first-name|js} :: path) v.first_name); Some ({js|at|js}, (fun ctx path (v : box_at) -> Wire.w_object [|Some ({js|x|js}, (Wire.w_number ()) ctx (Wire.Member {js|x|js} :: path) v.x); Some ({js|y|js}, (Wire.w_number ()) ctx (Wire.Member {js|y|js} :: path) v.y)|]) ctx (Wire.Member {js|at|js} :: path) v.at)|]) ctx path v
+and write_box : box Wire.writer = fun ctx path v -> (fun ctx path (v : box) -> Wire.w_object ctx path (fun () -> [|Some ({js|type|js}, (Wire.w_string ()) ctx (Wire.Member {js|type|js} :: path) v.kind); Some ({js|first-name|js}, (Wire.w_string ()) ctx (Wire.Member {js|first-name|js} :: path) v.first_name); Some ({js|at|js}, (fun ctx path (v : box_at) -> Wire.w_object ctx path (fun () -> [|Some ({js|x|js}, (Wire.w_number ()) ctx (Wire.Member {js|x|js} :: path) v.x); Some ({js|y|js}, (Wire.w_number ()) ctx (Wire.Member {js|y|js} :: path) v.y)|])) ctx (Wire.Member {js|at|js} :: path) v.at)|])) ctx path v
 
-and write_account_input : account_input Wire.writer = fun ctx path v -> (fun ctx path (v : account_input) -> Wire.w_object [|Some ({js|name|js}, (Wire.w_string ()) ctx (Wire.Member {js|name|js} :: path) v.name); Some ({js|password|js}, (Wire.w_string ()) ctx (Wire.Member {js|password|js} :: path) v.password)|]) ctx path v
+and write_account_input : account_input Wire.writer = fun ctx path v -> (fun ctx path (v : account_input) -> Wire.w_object ctx path (fun () -> [|Some ({js|name|js}, (Wire.w_string ()) ctx (Wire.Member {js|name|js} :: path) v.name); Some ({js|password|js}, (Wire.w_string ()) ctx (Wire.Member {js|password|js} :: path) v.password)|])) ctx path v
 
-and write_account : account Wire.writer = fun ctx path v -> (fun ctx path (v : account) -> Wire.w_object [|(match v.id with None -> None | Some x -> Some ({js|id|js}, (Wire.w_uuid ()) ctx (Wire.Member {js|id|js} :: path) x)); Some ({js|name|js}, (Wire.w_string ()) ctx (Wire.Member {js|name|js} :: path) v.name)|]) ctx path v
+and write_account : account Wire.writer = fun ctx path v -> (fun ctx path (v : account) -> Wire.w_object ctx path (fun () -> [|(match v.id with None -> None | Some x -> Some ({js|id|js}, (Wire.w_uuid ()) ctx (Wire.Member {js|id|js} :: path) x)); Some ({js|name|js}, (Wire.w_string ()) ctx (Wire.Member {js|name|js} :: path) v.name)|])) ctx path v
+
+and write_inherited_input : inherited_input Wire.writer = fun ctx path v -> (fun ctx path (v : inherited_input) -> Wire.w_object ctx path (fun () -> [|Some ({js|constructor|js}, (Wire.w_string ()) ctx (Wire.Member {js|constructor|js} :: path) v.constructor); (match v.to_string with None -> None | Some x -> Some ({js|toString|js}, (Wire.w_whole ()) ctx (Wire.Member {js|toString|js} :: path) x))|])) ctx path v
+
+and write_inherited : inherited Wire.writer = fun ctx path v -> (fun ctx path (v : inherited) -> Wire.w_object ctx path (fun () -> [|Some ({js|constructor|js}, (Wire.w_string ()) ctx (Wire.Member {js|constructor|js} :: path) v.constructor); (match v.to_string with None -> None | Some x -> Some ({js|toString|js}, (Wire.w_whole ()) ctx (Wire.Member {js|toString|js} :: path) x))|])) ctx path v
+
+and write_awkward : awkward Wire.writer = fun ctx path v -> (fun ctx path (v : awkward) -> Wire.w_object ctx path (fun () -> [|Some ({js|effect|js}, Wire.w_bool ctx (Wire.Member {js|effect|js} :: path) v.effect_); Some ({js|'id|js}, Wire.w_bool ctx (Wire.Member {js|'id|js} :: path) v.id); Some ({js|!!|js}, Wire.w_bool ctx (Wire.Member {js|!!|js} :: path) v.empty); Some (({js|a|j|js} ^ {js|s}b|js}), Wire.w_bool ctx (Wire.Member ({js|a|j|js} ^ {js|s}b|js}) :: path) v.a_js_b); Some ({js|far|js}, (Wire.w_number ~max:(1e+21) ()) ctx (Wire.Member {js|far|js} :: path) v.far); Some ({js|many|js}, (Wire.w_whole ()) ctx (Wire.Member {js|many|js} :: path) v.many)|])) ctx path v
+
+and write_step : step Wire.writer = fun ctx path v -> (fun ctx path (v : step) -> match v with | W1e_06 -> Wire.w_object ctx path (fun () -> [|Some ({js|at|js}, Some (Js.Json.number (1e-06)))|]) | W9007199254740994 -> Wire.w_object ctx path (fun () -> [|Some ({js|at|js}, Some (Js.Json.number (9007199254740994.)))|])) ctx path v
+
+and write_row_problem : row_problem Wire.writer = fun ctx path v -> (fun ctx path (v : row_problem) -> Wire.w_object ctx path (fun () -> [|Some ({js|at|js}, (Wire.w_string ()) ctx (Wire.Member {js|at|js} :: path) v.at); Some ({js|code|js}, (Wire.w_string ()) ctx (Wire.Member {js|code|js} :: path) v.code)|])) ctx path v
+
+and write_shape_row_input : shape_row_input Wire.writer = fun ctx path v -> (fun ctx path (v : shape_row_input) -> Wire.w_object ctx path (fun () -> [|Some ({js|shape|js}, (Wire.w_string ()) ctx (Wire.Member {js|shape|js} :: path) v.shape); Some ({js|text|js}, (Wire.w_string ()) ctx (Wire.Member {js|text|js} :: path) v.text); (match v.problems with None -> None | Some x -> Some ({js|problems|js}, (Wire.w_array write_row_problem) ctx (Wire.Member {js|problems|js} :: path) x)); (match v.written with None -> None | Some x -> Some ({js|written|js}, (Wire.w_string ()) ctx (Wire.Member {js|written|js} :: path) x)); (match v.melange with None -> None | Some x -> Some ({js|melange|js}, (Wire.w_array write_row_problem) ctx (Wire.Member {js|melange|js} :: path) x)); (match v.melange_written with None -> None | Some x -> Some ({js|melange_written|js}, (Wire.w_string ()) ctx (Wire.Member {js|melange_written|js} :: path) x))|])) ctx path v
+
+and write_shape_row : shape_row Wire.writer = fun ctx path v -> (fun ctx path (v : shape_row) -> Wire.w_object ctx path (fun () -> [|Some ({js|shape|js}, (Wire.w_string ()) ctx (Wire.Member {js|shape|js} :: path) v.shape); Some ({js|text|js}, (Wire.w_string ()) ctx (Wire.Member {js|text|js} :: path) v.text); (match v.problems with None -> None | Some x -> Some ({js|problems|js}, (Wire.w_array write_row_problem) ctx (Wire.Member {js|problems|js} :: path) x)); (match v.written with None -> None | Some x -> Some ({js|written|js}, (Wire.w_string ()) ctx (Wire.Member {js|written|js} :: path) x)); (match v.melange with None -> None | Some x -> Some ({js|melange|js}, (Wire.w_array write_row_problem) ctx (Wire.Member {js|melange|js} :: path) x)); (match v.melange_written with None -> None | Some x -> Some ({js|melange_written|js}, (Wire.w_string ()) ctx (Wire.Member {js|melange_written|js} :: path) x))|])) ctx path v
+
+and write_kind_row_input : kind_row_input Wire.writer = fun ctx path v -> (fun ctx path (v : kind_row_input) -> Wire.w_object ctx path (fun () -> [|Some ({js|text|js}, (Wire.w_string ()) ctx (Wire.Member {js|text|js} :: path) v.text); Some ({js|server|js}, Wire.w_bool ctx (Wire.Member {js|server|js} :: path) v.server); (match v.zod with None -> None | Some x -> Some ({js|zod|js}, Wire.w_any ctx (Wire.Member {js|zod|js} :: path) x)); (match v.melange with None -> None | Some x -> Some ({js|melange|js}, Wire.w_bool ctx (Wire.Member {js|melange|js} :: path) x))|])) ctx path v
+
+and write_kind_row : kind_row Wire.writer = fun ctx path v -> (fun ctx path (v : kind_row) -> Wire.w_object ctx path (fun () -> [|Some ({js|text|js}, (Wire.w_string ()) ctx (Wire.Member {js|text|js} :: path) v.text); Some ({js|server|js}, Wire.w_bool ctx (Wire.Member {js|server|js} :: path) v.server); (match v.zod with None -> None | Some x -> Some ({js|zod|js}, Wire.w_any ctx (Wire.Member {js|zod|js} :: path) x)); (match v.melange with None -> None | Some x -> Some ({js|melange|js}, Wire.w_bool ctx (Wire.Member {js|melange|js} :: path) x))|])) ctx path v
 
 and write_either : either Wire.writer = fun ctx path v -> (fun ctx path (v : either) -> match v with | Number x -> (Wire.w_whole ()) ctx path x | String x -> (Wire.w_string ()) ctx path x) ctx path v
 
@@ -1468,13 +1674,13 @@ and write_answer : answer Wire.writer = fun ctx path v -> (Wire.w_enum (fun (v :
 
 and write_scores : scores Wire.writer = fun ctx path v -> (Wire.w_dict ~max_properties:(2) (Wire.w_enum (fun (v : scores_key) -> match v with | Debug -> {js|debug|js} | Info -> {js|info|js} | In_progress -> {js|in-progress|js})) (Wire.w_whole ())) ctx path v
 
-and write_pair : pair Wire.writer = fun ctx path v -> (fun ctx path (i0, i1, i2) -> Wire.w_tuple [|(Wire.w_string ()) ctx (Wire.Index 0 :: path) i0; (Wire.w_whole ()) ctx (Wire.Index 1 :: path) i1; Wire.w_bool ctx (Wire.Index 2 :: path) i2|]) ctx path v
+and write_pair : pair Wire.writer = fun ctx path v -> (fun ctx path (i0, i1, i2) -> Wire.w_tuple ctx path (fun () -> [|(Wire.w_string ()) ctx (Wire.Index 0 :: path) i0; (Wire.w_whole ()) ctx (Wire.Index 1 :: path) i1; Wire.w_bool ctx (Wire.Index 2 :: path) i2|])) ctx path v
 
 and write_maybe : maybe Wire.writer = fun ctx path v -> (Wire.w_nullable (Wire.w_whole ())) ctx path v
 
-and write_spots : spots Wire.writer = fun ctx path v -> (Wire.w_array (fun ctx path (v : spots_item) -> Wire.w_object [|Some ({js|name|js}, (Wire.w_string ()) ctx (Wire.Member {js|name|js} :: path) v.name); Some ({js|level|js}, (Wire.w_enum (fun (v : spots_item_level) -> match v with | Debug -> {js|debug|js} | Info -> {js|info|js} | In_progress -> {js|in-progress|js})) ctx (Wire.Member {js|level|js} :: path) v.level)|])) ctx path v
+and write_spots : spots Wire.writer = fun ctx path v -> (Wire.w_array (fun ctx path (v : spots_item) -> Wire.w_object ctx path (fun () -> [|Some ({js|name|js}, (Wire.w_string ()) ctx (Wire.Member {js|name|js} :: path) v.name); Some ({js|level|js}, (Wire.w_enum (fun (v : spots_item_level) -> match v with | Debug -> {js|debug|js} | Info -> {js|info|js} | In_progress -> {js|in-progress|js})) ctx (Wire.Member {js|level|js} :: path) v.level)|]))) ctx path v
 
-and write_maybe_spot : maybe_spot Wire.writer = fun ctx path v -> (Wire.w_nullable (fun ctx path (v : maybe_spot_value) -> Wire.w_object [|Some ({js|name|js}, (Wire.w_string ()) ctx (Wire.Member {js|name|js} :: path) v.name); Some ({js|level|js}, (Wire.w_enum (fun (v : maybe_spot_value_level) -> match v with | Debug -> {js|debug|js} | Info -> {js|info|js} | In_progress -> {js|in-progress|js})) ctx (Wire.Member {js|level|js} :: path) v.level)|])) ctx path v
+and write_maybe_spot : maybe_spot Wire.writer = fun ctx path v -> (Wire.w_nullable (fun ctx path (v : maybe_spot_value) -> Wire.w_object ctx path (fun () -> [|Some ({js|name|js}, (Wire.w_string ()) ctx (Wire.Member {js|name|js} :: path) v.name); Some ({js|level|js}, (Wire.w_enum (fun (v : maybe_spot_value_level) -> match v with | Debug -> {js|debug|js} | Info -> {js|info|js} | In_progress -> {js|in-progress|js})) ctx (Wire.Member {js|level|js} :: path) v.level)|]))) ctx path v
 
 and write_anything : anything Wire.writer = fun ctx path v -> Wire.w_any ctx path v
 
@@ -1499,6 +1705,16 @@ and write_uri : uri Wire.writer = fun ctx path v -> (Wire.w_uri ()) ctx path v
 and write_ipv4 : ipv4 Wire.writer = fun ctx path v -> (Wire.w_ipv4 ()) ctx path v
 
 and write_ipv6 : ipv6 Wire.writer = fun ctx path v -> (Wire.w_ipv6 ()) ctx path v
+
+and write_counts : counts Wire.writer = fun ctx path v -> (Wire.w_dict (Wire.w_string ()) (Wire.w_whole ())) ctx path v
+
+and write_shape_rows : shape_rows Wire.writer = fun ctx path v -> (Wire.w_array write_shape_row) ctx path v
+
+and write_kind_rows : kind_rows Wire.writer = fun ctx path v -> (Wire.w_dict (Wire.w_string ()) (Wire.w_array write_kind_row)) ctx path v
+
+and write_banded : banded Wire.writer = fun ctx path v -> (Wire.w_whole ~above:(0.) ~below:(10.) ()) ctx path v
+
+and write_twice : twice Wire.writer = fun ctx path v -> (fun ctx path (v : twice) -> match v with | Number x -> (Wire.w_whole ~max:(5.) ()) ctx path x | Number_2 x -> (Wire.w_number ()) ctx path x) ctx path v
 
 (* ---- Each component ---- *)
 
@@ -1541,6 +1757,51 @@ let decode_account s = Wire.decode read_account s
 let account_of_json j = Wire.of_json read_account j
 let encode_account v = Wire.encode write_account v
 let account_to_json v = Wire.to_json write_account v
+
+let decode_inherited_input s = Wire.decode read_inherited_input s
+let inherited_input_of_json j = Wire.of_json read_inherited_input j
+let encode_inherited_input v = Wire.encode write_inherited_input v
+let inherited_input_to_json v = Wire.to_json write_inherited_input v
+
+let decode_inherited s = Wire.decode read_inherited s
+let inherited_of_json j = Wire.of_json read_inherited j
+let encode_inherited v = Wire.encode write_inherited v
+let inherited_to_json v = Wire.to_json write_inherited v
+
+let decode_awkward s = Wire.decode read_awkward s
+let awkward_of_json j = Wire.of_json read_awkward j
+let encode_awkward v = Wire.encode write_awkward v
+let awkward_to_json v = Wire.to_json write_awkward v
+
+let decode_step s = Wire.decode read_step s
+let step_of_json j = Wire.of_json read_step j
+let encode_step v = Wire.encode write_step v
+let step_to_json v = Wire.to_json write_step v
+
+let decode_row_problem s = Wire.decode read_row_problem s
+let row_problem_of_json j = Wire.of_json read_row_problem j
+let encode_row_problem v = Wire.encode write_row_problem v
+let row_problem_to_json v = Wire.to_json write_row_problem v
+
+let decode_shape_row_input s = Wire.decode read_shape_row_input s
+let shape_row_input_of_json j = Wire.of_json read_shape_row_input j
+let encode_shape_row_input v = Wire.encode write_shape_row_input v
+let shape_row_input_to_json v = Wire.to_json write_shape_row_input v
+
+let decode_shape_row s = Wire.decode read_shape_row s
+let shape_row_of_json j = Wire.of_json read_shape_row j
+let encode_shape_row v = Wire.encode write_shape_row v
+let shape_row_to_json v = Wire.to_json write_shape_row v
+
+let decode_kind_row_input s = Wire.decode read_kind_row_input s
+let kind_row_input_of_json j = Wire.of_json read_kind_row_input j
+let encode_kind_row_input v = Wire.encode write_kind_row_input v
+let kind_row_input_to_json v = Wire.to_json write_kind_row_input v
+
+let decode_kind_row s = Wire.decode read_kind_row s
+let kind_row_of_json j = Wire.of_json read_kind_row j
+let encode_kind_row v = Wire.encode write_kind_row v
+let kind_row_to_json v = Wire.to_json write_kind_row v
 
 let decode_either s = Wire.decode read_either s
 let either_of_json j = Wire.of_json read_either j
@@ -1636,4 +1897,29 @@ let decode_ipv6 s = Wire.decode read_ipv6 s
 let ipv6_of_json j = Wire.of_json read_ipv6 j
 let encode_ipv6 v = Wire.encode write_ipv6 v
 let ipv6_to_json v = Wire.to_json write_ipv6 v
+
+let decode_counts s = Wire.decode read_counts s
+let counts_of_json j = Wire.of_json read_counts j
+let encode_counts v = Wire.encode write_counts v
+let counts_to_json v = Wire.to_json write_counts v
+
+let decode_shape_rows s = Wire.decode read_shape_rows s
+let shape_rows_of_json j = Wire.of_json read_shape_rows j
+let encode_shape_rows v = Wire.encode write_shape_rows v
+let shape_rows_to_json v = Wire.to_json write_shape_rows v
+
+let decode_kind_rows s = Wire.decode read_kind_rows s
+let kind_rows_of_json j = Wire.of_json read_kind_rows j
+let encode_kind_rows v = Wire.encode write_kind_rows v
+let kind_rows_to_json v = Wire.to_json write_kind_rows v
+
+let decode_banded s = Wire.decode read_banded s
+let banded_of_json j = Wire.of_json read_banded j
+let encode_banded v = Wire.encode write_banded v
+let banded_to_json v = Wire.to_json write_banded v
+
+let decode_twice s = Wire.decode read_twice s
+let twice_of_json j = Wire.of_json read_twice j
+let encode_twice v = Wire.encode write_twice v
+let twice_to_json v = Wire.to_json write_twice v
 

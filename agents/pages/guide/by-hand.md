@@ -1,5 +1,7 @@
 # Descriptions by hand
 
+Build a description from the library's combinators: objects, lists, maps, unions, nullable values and kinds of your own.
+
 The deriver writes what you could write yourself. A description is an
 ordinary OCaml value of type `'a Wiretype.t`, built from the library's
 combinators, and one written by hand reads, writes and prints exactly as a
@@ -14,7 +16,7 @@ module J = Wiretype
 
 type line = { sku : string; quantity : int; note : string option }
 
-let line_json =
+let line_shape =
   J.Object.map ~kind:"line" ~doc:"A line of an order." (fun sku quantity note ->
       { sku; quantity; note })
   |> J.Object.mem "sku" J.string ~enc:(fun l -> l.sku)
@@ -71,7 +73,7 @@ module J = Wiretype
 
 type size = Small | Medium | Large
 
-let size_json =
+let size_shape =
   J.enum ~kind:"size"
     (function Small -> "small" | Medium -> "medium" | Large -> "large")
     [ Small; Medium; Large ]
@@ -122,7 +124,7 @@ let square =
     |> J.Object.finish)
     ~dec:(fun s -> Square s)
 
-let figure_json =
+let figure_shape =
   J.Object.map ~kind:"figure" Fun.id
   |> J.Object.case_mem "type" J.string ~enc:Fun.id
        ~enc_case:(function
@@ -148,7 +150,7 @@ module J = Wiretype
 
 (* An id a client may send as a number or as text, always written as a
    number. *)
-let id_json =
+let id_shape =
   J.any ~dec_number:J.int
     ~dec_string:
       (J.kind ~kind:"id"
@@ -173,7 +175,7 @@ module J = Wiretype
 let is_digit c = c >= '0' && c <= '9'
 
 (* An order's number, written as text: ord_ and its digits. *)
-let order_number_json =
+let order_number_shape =
   J.kind ~kind:"order number" ~doc:"An order, as ord_ and its digits."
     ~parse:(fun s ->
       match String.split_on_char '_' s with
@@ -212,15 +214,15 @@ let rec comment =
          ~enc:(fun c -> c.replies)
     |> J.Object.finish)
 
-let comment_json = J.rec' comment
+let comment_shape = J.rec' comment
 ```
 
 The lazy is forced where the description is first read, written or walked,
 by whichever domain reaches it first, while another reaching it then waits,
 so a description may be shared between domains from the start. One that
 comes back to itself before it reads or writes anything --
-`let rec t = lazy (rec' t)` -- describes nothing: `decode` refuses what is
-there as `malformed`, and `encode` the value as `unspellable`.
+`let rec t = lazy (rec' t)` -- describes nothing: `Json.decode` refuses what is
+there as `malformed`, and `Json.encode` the value as `unspellable`.
 
 ## What these write and read
 
@@ -236,30 +238,31 @@ let show name = function
       Printf.printf "%s: %s\n" name (J.Unwritable.to_string u)
 
 let read name description text =
-  match J.decode description text with
+  match J.Json.decode description text with
   | Ok _ -> Printf.printf "%s: read\n" name
   | Error problems ->
       Printf.printf "%s: %s\n" name (J.Problem.list_to_string problems)
 
 let () =
   show "line"
-    (J.encode Line_by_hand.line_json { sku = "A1"; quantity = 2; note = None });
-  show "size" (J.encode Size.size_json Medium);
-  show "tags" (J.encode Collections.tags [ "tea"; "green" ]);
-  show "point" (J.encode Collections.point (1.5, -2.));
-  show "scores" (J.encode Collections.scores [ ("ada", 3); ("alan", 2) ]);
-  show "parent" (J.encode Collections.parent None);
-  show "figure" (J.encode Figure.figure_json (Circle 2.));
-  show "id" (J.encode Flexible_id.id_json 7);
-  show "order number" (J.encode Order_number.order_number_json 42);
+    (J.Json.encode Line_by_hand.line_shape
+       { sku = "A1"; quantity = 2; note = None });
+  show "size" (J.Json.encode Size.size_shape Medium);
+  show "tags" (J.Json.encode Collections.tags [ "tea"; "green" ]);
+  show "point" (J.Json.encode Collections.point (1.5, -2.));
+  show "scores" (J.Json.encode Collections.scores [ ("ada", 3); ("alan", 2) ]);
+  show "parent" (J.Json.encode Collections.parent None);
+  show "figure" (J.Json.encode Figure.figure_shape (Circle 2.));
+  show "id" (J.Json.encode Flexible_id.id_shape 7);
+  show "order number" (J.Json.encode Order_number.order_number_shape 42);
   show "comment"
-    (J.encode Comment.comment_json
+    (J.Json.encode Comment.comment_shape
        { text = "First"; replies = [ { text = "Second"; replies = [] } ] });
-  read "figure" Figure.figure_json {|{"side": 3, "type": "square"}|};
-  read "figure" Figure.figure_json {|{"type": "hexagon"}|};
-  read "id" Flexible_id.id_json {|"7"|};
-  read "id" Flexible_id.id_json {|"seven"|};
-  read "order number" Order_number.order_number_json {|"ord_x"|}
+  read "figure" Figure.figure_shape {|{"side": 3, "type": "square"}|};
+  read "figure" Figure.figure_shape {|{"type": "hexagon"}|};
+  read "id" Flexible_id.id_shape {|"7"|};
+  read "id" Flexible_id.id_shape {|"seven"|};
+  read "order number" Order_number.order_number_shape {|"ord_x"|}
 ```
 
 ```console
@@ -275,10 +278,10 @@ id: 7
 order number: "ord_42"
 comment: {"text":"First","replies":[{"text":"Second","replies":[]}]}
 figure: read
-figure: type: This must be one of "circle" or "square". (unknown_word)
+figure: 1:10: type: This must be one of "circle" or "square". (unknown_word)
 id: read
-id: the document: This must be a whole number. (malformed)
-order number: the document: This must be ord_ and its digits. (malformed)
+id: 1:1: the document: This must be a whole number. (malformed)
+order number: 1:1: the document: This must be ord_ and its digits. (malformed)
 ```
 
 ## A description that can mean nothing

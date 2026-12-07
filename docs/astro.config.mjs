@@ -28,7 +28,7 @@ export default defineConfig({
   integrations: [
     starlight({
       title: "wiretype",
-      description: "JSON contracts for modern OCaml.",
+      description: "Data contracts for modern OCaml.",
       logo: { src: "starlight-theme-hypha/assets/hypha.webp" },
       favicon: "/favicon-32.png",
       head: [
@@ -60,12 +60,15 @@ export default defineConfig({
             "guide/deriver",
             "guide/reading",
             "guide/writing",
+            "guide/json-lines",
+            "guide/toml",
             "guide/bounds",
             "guide/kinds",
             "guide/json-schema",
             "guide/zod",
             "guide/melange",
             "guide/walking",
+            "guide/performance",
             "guide/what-it-does-not-do",
           ],
         },

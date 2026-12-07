@@ -1,5 +1,7 @@
 # Walking a description
 
+Walk Shape.t, the public representation of a description, to make something of your own from it.
+
 A description is `Wiretype.Shape.t`, a public GADT: the representation the
 combinators make, and what everything that reads a description walks --
 the decoder, the encoder, the schema printers, and anybody with a use of
@@ -50,7 +52,9 @@ let print_members (type o) (description : o S.t) =
       List.iter
         (fun (name, what) -> Printf.printf "%s: %s\n" name what)
         (members o.fields)
-  | _ -> print_endline (sort description)
+  | Null _ | Bool | Int _ | Int64 _ | Number _ | String _ | Enum _ | List _
+  | Tuple _ | Dict _ | Nullable _ | Any _ | Map _ | Value | Rec _ ->
+      print_endline (sort description)
 ```
 
 A program uses it on a derived description:
@@ -67,7 +71,7 @@ type order = {
 }
 [@@deriving wiretype]
 
-let () = Outline.print_members order_json
+let () = Outline.print_members order_shape
 ```
 
 ```console

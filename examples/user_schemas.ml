@@ -1,8 +1,8 @@
 module J = Wiretype
 
 let ctx = J.Schema.create ()
-let request = J.Schema.walk ctx Decode ~at:"body" User.user_json
-let answer = J.Schema.walk ctx Encode ~at:"answer" User.user_json
+let request = J.Schema.walk ctx Decode ~at:"body" User.user_shape
+let answer = J.Schema.walk ctx Encode ~at:"answer" User.user_shape
 
 let () =
   List.iter

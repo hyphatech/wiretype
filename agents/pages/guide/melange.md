@@ -1,5 +1,7 @@
 # Melange
 
+Print a walk's components as a Melange module that reads and writes in the browser as the server does.
+
 `Schema.Melange.components` prints the components of a walk as one OCaml
 module for a browser, over Melange's `Js.Json`, `Js.Date` and `Js.Dict`
 alone. It has a type per component and the functions that read and write
@@ -22,7 +24,7 @@ type line = {
 
 let () =
   let ctx = J.Schema.create () in
-  ignore (J.Schema.walk ctx Encode ~at:"line" line_json : J.Schema.t);
+  ignore (J.Schema.walk ctx Encode ~at:"line" line_shape : J.Schema.t);
   match J.Schema.errors ctx with
   | e :: _ ->
       prerr_endline (J.Schema.error_to_string e);
@@ -83,7 +85,9 @@ sends.
 | an instant, a duration, a UUID | the module's own abstract types |
 
 A name is made as OCaml wants one: a field in lower case with each run of
-other characters as `_` and a keyword given `_` after it; a constructor
+other characters as `_`, a quote kept only after its first character, a
+keyword given `_` after it, and a name with no letter or digit `empty`; a
+constructor
 with its first letter raised, `W` before a digit; a twin gets `_2`. A
 word may be `None`, `Some`, `Ok` or `Error`: the module declares the
 stdlib's again after its types, so `None` there is the option's and a
@@ -92,17 +96,32 @@ word's own is reached through its type, `(None : phase)`. A member's `~field` na
 renamed. A schema that is no object or enum is an alias of what it prints
 as.
 
-## Where the browser is looser
+## Where the browser differs
 
-The browser is the looser in four places, by design:
+The browser differs from the server in these places, by design, each where
+JavaScript decides it:
 
-- a whole number past 2^53;
-- a member given twice, which `JSON.parse` reads as the last of them;
-- nesting, which `JSON.parse` does not limit;
-- a URI, held to the browser's `URL` and not to the server's grammar.
+- a whole number past 2^53, which a double holds only as its neighbour, is
+  refused by an integer, where the server reads it;
+- a whole number written as digits no double is exactly is read by a number
+  as the double nearest it, since `JSON.parse` has rounded it, where the
+  server refuses it; and one the browser would write so is refused;
+- a member given twice is read as the last of them, as `JSON.parse` reads
+  it, where the server refuses it;
+- a URI is held to the browser's `URL`, not to the server's grammar;
+- text that is not JSON is a `syntax` problem at the document, where the
+  server names the member it was reading;
+- a map's names that are array indices, `"1"`, are written first, as a
+  JavaScript object orders them;
+- a union's tag that its description leaves out on writing is written;
+- `-0` is written `0`, and a number of 17 to 21 digits before its point in
+  full, where the server writes it with an exponent: each reads as the
+  same number;
+- the problems are listed in the order the module reads an object's
+  members, its description's, not the document's, so past a place nested
+  too deep, where both stop, each lists what it reached.
 
-Text that is not JSON is a `syntax` problem at the document, where the
-server names the member it was reading. Everywhere else, the module reads
-and writes as the server does: one file of rows is read through `decode`
-and through the printed module on every test run, and held to the same
-problems.
+Everywhere else, the module reads and writes as the server does: one file
+of rows is read through `Json.decode` and through the printed module on
+every test run, and held to the same problems, each row of a difference
+saying the browser's own.

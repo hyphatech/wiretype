@@ -2,7 +2,7 @@ module J = Wiretype
 
 type line = { sku : string; quantity : int; note : string option }
 
-let line_json =
+let line_shape =
   J.Object.map ~kind:"line" ~doc:"A line of an order." (fun sku quantity note ->
       { sku; quantity; note })
   |> J.Object.mem "sku" J.string ~enc:(fun l -> l.sku)

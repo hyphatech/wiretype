@@ -1,7 +1,7 @@
 (* The shared rows in the browser's runtime: each row's text read by the
    printed module, its problems compared by place and code with what the
    server lists, and what reads back written again, but where a row says the
-   browser is the looser. Run by Bun over the two files named on its command
+   browser differs. Run by Bun over the two files named on its command
    line: the shapes' rows and the kinds' rows. *)
 
 external read_file : string -> string -> string = "readFileSync"
@@ -18,35 +18,11 @@ let fail text what expected found =
     ("FAIL " ^ text ^ "\n  " ^ what ^ "\n  expected: " ^ expected
    ^ "\n  found:    " ^ found)
 
-(* A JSON value's members, where it is an object. *)
-let members j =
-  match Js.Json.classify j with JSONObject o -> o | _ -> Js.Dict.empty ()
-
-let string_member o name = Option.bind (Js.Dict.get o name) Js.Json.decodeString
-
-let bool_member o name =
-  match Js.Dict.get o name with
-  | Some j -> (
-      match Js.Json.classify j with
-      | JSONTrue -> Some (Some true)
-      | JSONFalse -> Some (Some false)
-      | JSONNull -> Some None
-      | _ -> None)
-  | None -> None
-
-let array_member o name = Option.bind (Js.Dict.get o name) Js.Json.decodeArray
-
-let problems_member o name =
-  Option.map
-    (fun items ->
-      Array.to_list
-        (Array.map
-           (fun j ->
-             let p = members j in
-             ( Option.value (string_member p "at") ~default:"",
-               Option.value (string_member p "code") ~default:"" ))
-           items))
-    (array_member o name)
+(* A row's problems, by place and code. *)
+let listed (ps : Printed.row_problem array option) =
+  List.map
+    (fun (p : Printed.row_problem) -> (p.at, p.code))
+    (Array.to_list (Option.value ps ~default:[||]))
 
 let compare_problem (a, c) (b, d) =
   match String.compare a b with 0 -> String.compare c d | n -> n
@@ -97,6 +73,10 @@ let components :
       ("Uri", through decode_uri encode_uri);
       ("Ipv4", through decode_ipv4 encode_ipv4);
       ("Ipv6", through decode_ipv6 encode_ipv6);
+      ("Inherited", through decode_inherited encode_inherited);
+      ("Counts", through decode_counts encode_counts);
+      ("Awkward", through decode_awkward encode_awkward);
+      ("Step", through decode_step encode_step);
     ]
 
 let component name =
@@ -111,19 +91,15 @@ let component name =
    by the component's request shape, [<Name>Input], where the two differ.
    What the server writes back, an answer, the browser reads by the
    component itself, and writes again as it is. *)
-let shape_row j =
-  let o = members j in
-  let shape = Option.value (string_member o "shape") ~default:"" in
-  let text = Option.value (string_member o "text") ~default:"" in
+let shape_row (row : Printed.shape_row) =
+  let shape = row.shape and text = row.text in
   let expected =
-    match problems_member o "melange" with
-    | Some ps -> ps
-    | None -> Option.value (problems_member o "problems") ~default:[]
+    match row.melange with
+    | Some _ -> listed row.melange
+    | None -> listed row.problems
   in
-  let answer = Option.value (string_member o "written") ~default:text in
-  let written =
-    Option.value (string_member o "melange_written") ~default:answer
-  in
+  let answer = Option.value row.written ~default:text in
+  let written = Option.value row.melange_written ~default:answer in
   let request =
     match List.assoc_opt (shape ^ "Input") components with
     | Some f -> f
@@ -174,18 +150,16 @@ let kind_component = function
   | "ipv6" -> "Ipv6"
   | other -> other
 
-let kind_row kind j =
-  let o = members j in
-  let text = Option.value (string_member o "text") ~default:"" in
-  let server = Option.value (bool_member o "server") ~default:None in
+let kind_row kind (row : Printed.kind_row) =
+  let text = row.text in
   (* The printed module decides as the server does, but where the row says
      otherwise; a row whose browser verdict is the runtime's to decide --
      [zod] null, a Punycode label -- is not held to one here either. *)
   let expected =
-    match (bool_member o "melange", bool_member o "zod") with
-    | Some m, _ -> m
-    | None, Some None -> None
-    | None, (Some (Some _) | None) -> server
+    match (row.melange, Option.map Js.Json.classify row.zod) with
+    | Some m, _ -> Some m
+    | None, Some JSONNull -> None
+    | None, _ -> Some row.server
   in
   match expected with
   | None -> ()
@@ -200,16 +174,49 @@ let kind_row kind j =
           (kind ^ " " ^ text)
           "verdict" (string_of_bool expected) (string_of_bool verdict)
 
+(* The schemas built by hand, which no description of the server's is: an
+   integer's exclusive bounds, and the first of two alternatives of one sort
+   that reads a value. *)
+let by_hand () =
+  let codes = function
+    | Ok _ -> "[]"
+    | Error ps -> show (List.map of_reported ps)
+  in
+  let expect text what expected found =
+    if not (String.equal expected found) then fail text what expected found
+  in
+  List.iter
+    (fun (text, expected) ->
+      expect ("Banded " ^ text) "problems" expected
+        (codes (Printed.decode_banded text)))
+    [
+      ("0", "[ (too_small)]"); ("1", "[]"); ("9", "[]"); ("10", "[ (too_large)]");
+    ];
+  let arm text =
+    match (Printed.decode_twice text : (Printed.twice, _) result) with
+    | Ok (Number _) -> "the first"
+    | Ok (Number_2 _) -> "the second"
+    | Error ps -> show (List.map of_reported ps)
+  in
+  expect "Twice 3" "read by" "the first" (arm "3");
+  expect "Twice 7" "read by" "the second" (arm "7");
+  expect "Twice 7.5" "read by" "the second" (arm "7.5");
+  expect "Twice \"a\"" "read by" "[ (unexpected_type)]" (arm "\"a\"")
+
 let () =
-  let shapes = Js.Json.parseExn (read_file argv.(2) "utf8") in
-  let kinds = Js.Json.parseExn (read_file argv.(3) "utf8") in
-  let rows = Option.value (Js.Json.decodeArray shapes) ~default:[||] in
+  by_hand ();
+  let read name decode =
+    match decode (read_file name "utf8") with
+    | Ok rows -> rows
+    | Error ps ->
+        Js.log (name ^ " does not read: " ^ show (List.map of_reported ps));
+        exit 2;
+        raise Exit
+  in
+  let rows = read argv.(2) Printed.decode_shape_rows in
+  let kinds = read argv.(3) Printed.decode_kind_rows in
   Array.iter shape_row rows;
-  Array.iter
-    (fun (kind, rows) ->
-      Array.iter (kind_row kind)
-        (Option.value (Js.Json.decodeArray rows) ~default:[||]))
-    (Js.Dict.entries (members kinds));
+  Array.iter (fun (kind, rows) -> Array.iter (kind_row kind) rows) kinds;
   Js.log
     (string_of_int (Array.length rows)
     ^ " shape rows and the kinds' rows, " ^ string_of_int !failures ^ " failing"

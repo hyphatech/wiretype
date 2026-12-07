@@ -679,25 +679,39 @@ let bidi_label cps =
     else match cls.(i) with NSM -> last (i - 1) | c -> Some c
   in
   let all ok = Array.for_all ok cls in
-  let an = Array.exists (function AN -> true | _ -> false) cls
-  and en = Array.exists (function EN -> true | _ -> false) cls in
+  let an =
+    Array.exists
+      (function
+        | AN -> true
+        | L | R | AL | EN | ES | CS | ET | ON | BN | NSM | Other -> false)
+      cls
+  and en =
+    Array.exists
+      (function
+        | EN -> true
+        | L | R | AL | AN | ES | CS | ET | ON | BN | NSM | Other -> false)
+      cls
+  in
   Array.length cls > 0
   &&
   match cls.(0) with
   | R | AL ->
-      all (function L | Other -> false | _ -> true)
+      all (function
+        | L | Other -> false
+        | R | AL | AN | EN | ES | CS | ET | ON | BN | NSM -> true)
       && (match last (Array.length cls - 1) with
         | Some (R | AL | AN | EN) -> true
-        | _ -> false)
+        | Some (L | ES | CS | ET | ON | BN | NSM | Other) | None -> false)
       && not (an && en)
   | L -> (
       all (function
         | L | EN | ES | CS | ET | ON | BN | NSM -> true
-        | _ -> false)
+        | R | AL | AN | Other -> false)
       &&
       match last (Array.length cls - 1) with
       | Some (L | EN) -> true
-      | _ -> false)
+      | Some (R | AL | AN | ES | CS | ET | ON | BN | NSM | Other) | None ->
+          false)
   | AN | EN | ES | CS | ET | ON | BN | NSM | Other -> false
 
 (* What the URL standard makes of a scheme. Its special schemes have a host

@@ -12,7 +12,9 @@ module P = J.Problem
 module V = J.Value
 
 (* What is written, or the line a log would say of what could not be. *)
-let written shape v = Result.map_error J.Unwritable.to_string (J.encode shape v)
+let written shape v =
+  Result.map_error J.Unwritable.to_string (J.Json.encode shape v)
+
 let dir = "json-test-suite"
 
 let read file =
@@ -25,7 +27,7 @@ let files prefix =
          String.starts_with ~prefix f && Filename.check_suffix f ".json")
        (Array.to_list (Sys.readdir dir)))
 
-let accepts text = Result.is_ok (J.decode J.Value.json text)
+let accepts text = Result.is_ok (J.Json.decode J.Value.shape text)
 
 (* Two [y_] files the suite accepts are refused by decision: a member named
    twice, which I-JSON (RFC 7493 §2.3) forbids, because two readers that keep
@@ -99,7 +101,7 @@ let suite_rows () =
 (* A number that overflows is refused, not read as infinity. *)
 let overflow () =
   let code shape text =
-    match J.decode shape text with
+    match J.Json.decode shape text with
     | Ok _ -> []
     | Error ps -> List.map (fun (p : P.t) -> P.code_to_string p.code) ps
   in
@@ -107,7 +109,7 @@ let overflow () =
     (fun (name, expected, found) ->
       Alcotest.(check (list string)) name [ expected ] found)
     [
-      ("any JSON past a double", "too_large", code J.Value.json "1e400");
+      ("any JSON past a double", "too_large", code J.Value.shape "1e400");
       ("an int past a double", "too_large", code J.int "1e400");
       ("an int past a double below", "too_small", code J.int "-1e400");
       ("with a fraction", "too_large", code J.int "1.0e400");
@@ -182,19 +184,21 @@ let paths () =
   Alcotest.(check string)
     "a member from a root" "body.a"
     (P.path ~root:"body" [ Member "a" ]);
-  match J.decode J.Value.json {|{"a\nb": 1, "a\nb": 2}|} with
+  match J.Json.decode J.Value.shape {|{"a\nb": 1, "a\nb": 2}|} with
   | Ok _ -> Alcotest.fail "a member given twice is refused"
   | Error ps -> (
       Alcotest.(check string)
         "one line for a log"
-        {|["a\nb"]: This member is given more than once. (repeated_member)|}
+        {|1:13: ["a\nb"]: This member is given more than once. (repeated_member)|}
         (P.list_to_string ps);
-      match J.decode J.Value.json "{\"a\u{2028}\": 1, \"a\u{2028}\": 2}" with
+      match
+        J.Json.decode J.Value.shape "{\"a\u{2028}\": 1, \"a\u{2028}\": 2}"
+      with
       | Ok _ -> Alcotest.fail "a member given twice is refused"
       | Error ps ->
           Alcotest.(check string)
             "one line for a log, whatever the line breaks are"
-            {|["a\u2028"]: This member is given more than once. (repeated_member)|}
+            {|1:11: ["a\u2028"]: This member is given more than once. (repeated_member)|}
             (P.list_to_string ps))
 
 (* ------------------------------------------------------------------ *)
@@ -213,12 +217,187 @@ let move =
   |> J.Object.finish
 
 let problems text shape =
-  match J.decode shape text with
+  match J.Json.decode shape text with
   | Ok _ -> []
   | Error ps ->
       List.map (fun (p : P.t) -> (P.path p.at, P.code_to_string p.code)) ps
 
 let problem = Alcotest.(pair string string)
+
+(* ------------------------------------------------------------------ *)
+(* Where a problem is in the text *)
+
+(* Each problem's path, code and place, as [line:column] and its byte. *)
+let places ?max_depth ?max_problems text shape =
+  match J.Json.decode ?max_depth ?max_problems shape text with
+  | Ok _ -> []
+  | Error ps ->
+      List.map
+        (fun (p : P.t) ->
+          ( P.path p.at,
+            P.code_to_string p.code,
+            match p.place with
+            | None -> "none"
+            | Some { line; column; offset } ->
+                Printf.sprintf "%d:%d @%d" line column offset ))
+        ps
+
+let placed = Alcotest.(triple string string string)
+
+type figure = Circle of { radius : float } | Square of { side : float }
+[@@deriving wiretype] [@@tag "kind"]
+
+let strict_x =
+  J.Object.map (fun x -> x)
+  |> J.Object.mem "x" J.int ~enc:Fun.id
+  |> J.Object.error_unknown |> J.Object.finish
+
+let places_of_values () =
+  Alcotest.(check (list placed))
+    "a value's problem at its first character, a count's at the bracket"
+    [
+      ("y", "too_large", "3:8 @19");
+      ("note", "unexpected_type", "4:11 @33");
+      ("tags[1]", "unexpected_type", "5:17 @52");
+      ("tags", "too_many", "5:11 @46");
+    ]
+    (places
+       "{\n\
+       \  \"x\": 3,\n\
+       \  \"y\": 19,\n\
+       \  \"note\": 7,\n\
+       \  \"tags\": [\"a\", 2, \"c\"]\n\
+        }"
+       move);
+  Alcotest.(check (list placed))
+    "a member an object lacks, at its opening brace"
+    [ ("y", "required", "2:3 @3") ]
+    (places "\n  {\"x\": 3}" move);
+  Alcotest.(check (list placed))
+    "a column in characters, an offset in bytes"
+    [ ("x", "unexpected_type", "1:20 @20") ]
+    (places {|{"note": "é", "x": "a", "y": 0}|} move);
+  Alcotest.(check (list placed))
+    "CR LF ends one line, and a CR alone another"
+    [ ("y", "too_large", "3:6 @16") ]
+    (places "{\r\n\"x\": 3,\r\"y\": 19}" move);
+  Alcotest.(check (list placed))
+    "a string too long, at its quote"
+    [ ("note", "too_long", "1:26 @25") ]
+    (places {|{"x": 0, "y": 0, "note": "abcdef"}|} move);
+  Alcotest.(check (list placed))
+    "a word no enum has, at its quote"
+    [ ("", "unknown_word", "1:2 @1") ]
+    (places {| "purple"|} (J.enum Fun.id [ "red"; "green" ]));
+  Alcotest.(check (list placed))
+    "a kind's refusal, at the text it refused"
+    [ ("[0]", "malformed", "2:1 @2") ]
+    (places "[\n\"not an instant\"]" (J.list J.instant));
+  Alcotest.(check (list placed))
+    "a tuple of the wrong length, at its bracket"
+    [ ("", "too_few", "1:1 @0") ]
+    (places "[1]" (J.tuple2 J.int J.int))
+
+let places_of_names () =
+  Alcotest.(check (list placed))
+    "a member not described, and one given twice, at their names"
+    [ ("z", "unknown_member", "2:2 @10"); ("x", "repeated_member", "2:10 @18") ]
+    (places "{\"x\": 1,\n \"z\": 2, \"x\": 3}" strict_x);
+  Alcotest.(check (list placed))
+    "a map's key a description refuses, at its quote"
+    [
+      ("a[name]", "unexpected_type", "1:2 @1");
+      ("2[name]", "unexpected_type", "1:10 @9");
+    ]
+    (places {|{"a": 1, "2": 2}|} (J.dict ~key:J.int ~value:J.int ()))
+
+let places_of_unions () =
+  Alcotest.(check (list placed))
+    "a member read once its tag is found, at its value"
+    [ ("radius", "unexpected_type", "1:12 @11") ]
+    (places {|{"radius": "big", "kind": "circle"}|} figure_shape);
+  Alcotest.(check (list placed))
+    "a tag no case has, at its value"
+    [ ("kind", "unknown_word", "2:9 @20") ]
+    (places "{\"side\": 1,\n\"kind\": \"oval\"}" figure_shape);
+  Alcotest.(check (list placed))
+    "what a union's first pass found keeps its place"
+    [
+      ("radius", "unexpected_type", "1:30 @29");
+      ("radius[1].a", "repeated_member", "1:43 @42");
+    ]
+    (places {|{"kind": "circle", "radius": [1, {"a": 1, "a": 2}]}|} figure_shape)
+
+let places_of_the_rest () =
+  Alcotest.(check (list placed))
+    "text that is not JSON, where reading found it"
+    [ ("y", "syntax", "2:7 @15") ]
+    (places "{\"x\": 3,\n \"y\": }" move);
+  Alcotest.(check (list placed))
+    "nesting past the limit, at the value nested too deep"
+    [ ("[0]", "too_deep", "1:2 @1") ]
+    (places ~max_depth:1 "[[1]]" J.Value.shape);
+  Alcotest.(check (list placed))
+    "past the limit of problems, the last is of the whole"
+    [ ("[0]", "unexpected_type", "1:2 @1"); ("", "too_many_problems", "none") ]
+    (places ~max_problems:1 {|["a", "b"]|} (J.list J.int));
+  let none =
+    match J.of_value move (J.Value.Object [ ("x", J.Value.String "a") ]) with
+    | Ok _ -> []
+    | Error ps -> List.map (fun (p : P.t) -> Option.is_none p.place) ps
+  in
+  Alcotest.(check (list bool))
+    "a value read with no text has no place" [ true; true ] none;
+  let none =
+    match J.of_text J.int "a" with
+    | Ok _ -> []
+    | Error ps -> List.map (fun (p : P.t) -> Option.is_none p.place) ps
+  in
+  Alcotest.(check (list bool)) "nor does one text" [ true ] none;
+  Alcotest.(check string)
+    "the line a log is given" "3:8: y: This must be at most 18. (too_large)"
+    (match J.Json.decode move "{\n  \"x\": 3,\n  \"y\": 19}" with
+    | Error [ p ] -> P.to_string p
+    | Ok _ | Error _ -> "")
+
+(* Every place is the one its offset is at, counted again by hand. *)
+let places_agree =
+  QCheck.Test.make ~name:"line and column are the offset's" ~count:500
+    QCheck.(
+      pair
+        (list_small (oneof_list [ "\n"; "\r\n"; "\r"; " "; "\t" ]))
+        (list_small (oneof_list [ "é"; "x"; "😀" ])))
+    (fun (pieces, word) ->
+      let ws = String.concat "" pieces in
+      let word = String.concat "" word in
+      let text = "[" ^ ws ^ "\"" ^ word ^ "\"," ^ ws ^ "\"b\"]" in
+      match J.Json.decode (J.list J.int) text with
+      | Ok _ -> false
+      | Error ps ->
+          List.for_all
+            (fun (p : P.t) ->
+              match p.place with
+              | None -> false
+              | Some { offset; line; column } ->
+                  let l = ref 1 and c = ref 1 and i = ref 0 in
+                  while !i < offset do
+                    (match text.[!i] with
+                    | '\n' ->
+                        incr l;
+                        c := 1
+                    | '\r'
+                      when !i + 1 < String.length text
+                           && Char.equal text.[!i + 1] '\n' ->
+                        ()
+                    | '\r' ->
+                        incr l;
+                        c := 1
+                    | ch when Char.code ch land 0xC0 = 0x80 -> ()
+                    | _ -> incr c);
+                    incr i
+                  done;
+                  !l = line && !c = column && Char.equal text.[offset] '"')
+            ps)
 
 let every_problem () =
   Alcotest.(check (list problem))
@@ -313,7 +492,9 @@ let every_problem () =
 
 let absent_and_null () =
   let read text =
-    match J.decode move text with Ok m -> m.note | Error _ -> Some "(refused)"
+    match J.Json.decode move text with
+    | Ok m -> m.note
+    | Error _ -> Some "(refused)"
   in
   Alcotest.(check (option string)) "absent" None (read {|{"x":1,"y":2}|});
   Alcotest.(check (option string))
@@ -347,9 +528,11 @@ let nested_options () =
   let back name shape ~equal v =
     Alcotest.(check bool)
       name true
-      (match J.encode shape v with
+      (match J.Json.encode shape v with
       | Ok s -> (
-          match J.decode shape s with Ok w -> equal v w | Error _ -> false)
+          match J.Json.decode shape s with
+          | Ok w -> equal v w
+          | Error _ -> false)
       | Error _ -> false)
   in
   let options = Option.equal Int.equal in
@@ -380,7 +563,7 @@ let nested_options () =
     ~equal:options (Some 0);
   back "any JSON, null when absent"
     (J.Object.map Fun.id
-    |> J.Object.mem "a" ~absent:V.Null J.Value.json ~enc:Fun.id
+    |> J.Object.mem "a" ~absent:V.Null J.Value.shape ~enc:Fun.id
     |> J.Object.finish)
     ~equal:V.equal V.Null;
   (* Absent, null and a value, told apart: a member left out for None. *)
@@ -478,16 +661,17 @@ let numbers () =
       Alcotest.(check bool)
         (Printf.sprintf "%s a multiple of %g" text step)
         expected
-        (Result.is_ok (J.decode (J.number_bounded ~multiple_of:step ()) text)))
+        (Result.is_ok
+           (J.Json.decode (J.number_bounded ~multiple_of:step ()) text)))
     multiple_rows;
   List.iter
     (fun (text, step, expected) ->
       Alcotest.(check bool)
         (Printf.sprintf "%s a multiple of %d" text step)
         expected
-        (Result.is_ok (J.decode (J.int_bounded ~multiple_of:step ()) text)))
+        (Result.is_ok (J.Json.decode (J.int_bounded ~multiple_of:step ()) text)))
     int_multiple_rows;
-  let ok shape text = J.decode shape text in
+  let ok shape text = J.Json.decode shape text in
   Alcotest.(check (result int reject))
     "an integer past 2^53, exactly" (Ok 9007199254740993)
     (ok J.int "9007199254740993");
@@ -536,6 +720,38 @@ let numbers () =
       ("9007199254740992.0", Error [ ("", "too_large") ]);
       ("9007199254740993.0", Error [ ("", "too_large") ]);
     ];
+  (* A number is a double. A whole number written as digits alone must be one
+     a double is exactly; with a fraction or an exponent, it is the double
+     nearest it, as any fraction is. *)
+  List.iter
+    (fun (text, expected) ->
+      Alcotest.(check (result (float 0.) (list problem)))
+        ("number " ^ text) expected
+        (Result.map_error
+           (List.map (fun (p : P.t) -> (P.path p.at, P.code_to_string p.code)))
+           (ok J.number text)))
+    [
+      ("9007199254740991", Ok 9007199254740991.);
+      ("-9007199254740991", Ok (-9007199254740991.));
+      ("9007199254740992", Ok 0x1p53);
+      ("9007199254740994", Ok 9007199254740994.);
+      ("9007199254740993", Error [ ("", "too_large") ]);
+      ("-9007199254740993", Error [ ("", "too_small") ]);
+      ("1152921504606846977", Error [ ("", "too_large") ]);
+      ("10000000000000000000000", Ok 1e22);
+      ("100000000000000000000000", Error [ ("", "too_large") ]);
+      ("9007199254740993.0", Ok 9007199254740992.);
+      ("1e20", Ok 1e20);
+      ("0.1", Ok 0.1);
+    ];
+  Alcotest.(check (list string))
+    "a whole number no double is says what holds it"
+    [
+      "A number cannot hold this whole number exactly; describe it as an int64.";
+    ]
+    (match J.Json.decode J.number "9007199254740993" with
+    | Ok _ -> []
+    | Error ps -> List.map (fun (p : P.t) -> p.message) ps);
   Alcotest.(check (list problem))
     "a fraction is not an integer"
     [ ("", "unexpected_type") ]
@@ -564,7 +780,7 @@ let numbers () =
 let strings () =
   Alcotest.(check (result string reject))
     "escapes and a surrogate pair" (Ok "a\"\\/\b\012\n\r\t\xf0\x9d\x84\x9e")
-    (J.decode J.string {|"a\"\\\/\b\f\n\r\t𝄞"|});
+    (J.Json.decode J.string {|"a\"\\\/\b\f\n\r\t𝄞"|});
   Alcotest.(check (list problem))
     "a lone surrogate"
     [ ("", "syntax") ]
@@ -580,19 +796,34 @@ let strings () =
   Alcotest.(check (result reject string))
     "a bad escape is said at its first digit"
     (Error
-       "the document: This is not JSON: a hexadecimal digit was expected at \
-        byte 3, and 'Z' was found. (syntax)")
-    (Result.map_error P.list_to_string (J.decode J.string {|"\uZZZZ"|}))
+       "1:4: the document: This is not JSON: a hexadecimal digit was expected \
+        at byte 3, and 'Z' was found. (syntax)")
+    (Result.map_error P.list_to_string (J.Json.decode J.string {|"\uZZZZ"|}));
+  let said text =
+    Result.map_error P.list_to_string (J.Json.decode J.string text)
+  in
+  Alcotest.(check (result reject string))
+    "a lone low surrogate is said at its escape"
+    (Error
+       "1:2: the document: This is not JSON: \\uDC00 at byte 1 is a low \
+        surrogate, and a high one must come before it. (syntax)")
+    (said {|"\udc00"|});
+  Alcotest.(check (result reject string))
+    "and a high one's partner that is none at its own"
+    (Error
+       "1:8: the document: This is not JSON: \\u0041 at byte 7 is no low \
+        surrogate, and one must come after a high one. (syntax)")
+    (said {|"\ud800\u0041"|})
 
 let nesting () =
   let deep n = String.make n '[' ^ String.make n ']' in
   Alcotest.(check bool)
     "512 levels" true
-    (Result.is_ok (J.decode J.Value.json (deep 512)));
+    (Result.is_ok (J.Json.decode J.Value.shape (deep 512)));
   let said ?max_depth text =
     Result.map ignore
       (Result.map_error (List.map P.to_string)
-         (J.decode ?max_depth J.Value.json text))
+         (J.Json.decode ?max_depth J.Value.shape text))
   in
   let first n = String.concat "" (List.init n (fun _ -> "[0]")) in
   (* A log keeps the place a document went deep, never the whole way down. *)
@@ -600,7 +831,7 @@ let nesting () =
     "513 are too deep, said where they start"
     (Error
        [
-         first 16
+         "1:513: " ^ first 16
          ^ ": This is nested more than 512 deep, 496 levels below here. \
             (too_deep)";
        ])
@@ -609,45 +840,48 @@ let nesting () =
     "at the ceiling, the same"
     (Error
        [
-         first 16
+         "1:10001: " ^ first 16
          ^ ": This is nested more than 10000 deep, 9984 levels below here. \
             (too_deep)";
        ])
     (said ~max_depth:max_int (deep 10_001));
   Alcotest.(check (result unit (list string)))
     "a path as short as that is whole"
-    (Error [ first 16 ^ ": This is nested more than 16 deep. (too_deep)" ])
+    (Error
+       [
+         "1:17: " ^ first 16 ^ ": This is nested more than 16 deep. (too_deep)";
+       ])
     (said ~max_depth:16 (deep 17));
   Alcotest.(check (result unit (list string)))
     "and one longer is not"
     (Error
        [
-         first 16
+         "1:18: " ^ first 16
          ^ ": This is nested more than 17 deep, 1 level below here. (too_deep)";
        ])
     (said ~max_depth:17 (deep 18));
   Alcotest.(check (list string))
     "a limit given past the ceiling is the ceiling" [ "too_deep" ]
-    (match J.decode ~max_depth:max_int J.Value.json (deep 1_000_000) with
+    (match J.Json.decode ~max_depth:max_int J.Value.shape (deep 1_000_000) with
     | Ok _ -> []
     | Error ps ->
         List.map (fun (p : J.Problem.t) -> J.Problem.code_to_string p.code) ps);
   Alcotest.(check (result unit (list string)))
     "a limit below none is none"
-    (Error [ "the document: This is nested more than 0 deep. (too_deep)" ])
+    (Error [ "1:1: the document: This is nested more than 0 deep. (too_deep)" ])
     (Result.map ignore
     @@ Result.map_error (List.map P.to_string)
-         (J.decode ~max_depth:(-1) J.Value.json "[]"));
+         (J.Json.decode ~max_depth:(-1) J.Value.shape "[]"));
   Alcotest.(check bool)
     "and reads a scalar" true
-    (Result.is_ok (J.decode ~max_depth:min_int J.Value.json "1"))
+    (Result.is_ok (J.Json.decode ~max_depth:min_int J.Value.shape "1"))
 
 (* However many problems a document has, what is said of them is bounded:
    reading stops past the limit, and says it did. *)
 let many_problems () =
   let bad n = "[" ^ String.concat "," (List.init n (fun _ -> {|"x"|})) ^ "]" in
   let said ?max_problems shape text =
-    match J.decode ?max_problems shape text with
+    match J.Json.decode ?max_problems shape text with
     | Ok _ -> []
     | Error ps ->
         List.map (fun (p : P.t) -> (P.path p.at, P.code_to_string p.code)) ps
@@ -778,7 +1012,7 @@ let turn =
   |> J.Object.finish
 
 let unions () =
-  let read text = Result.map (fun t -> t.play) (J.decode turn text) in
+  let read text = Result.map (fun t -> t.play) (J.Json.decode turn text) in
   let equal a b =
     match (a, b) with
     | Pass, Pass -> true
@@ -814,7 +1048,7 @@ let unions () =
   let note =
     J.Object.Case.map "note"
       (J.Object.map Fun.id
-      |> J.Object.mem "data" J.Value.json ~enc:Fun.id
+      |> J.Object.mem "data" J.Value.shape ~enc:Fun.id
       |> J.Object.error_unknown |> J.Object.finish)
       ~dec:Fun.id
   in
@@ -868,7 +1102,7 @@ let unions () =
     in
     let before = Gc.allocated_bytes () in
     let found =
-      match J.decode ~max_problems:n event many with
+      match J.Json.decode ~max_problems:n event many with
       | Ok _ -> 0
       | Error ps -> List.length ps
     in
@@ -886,6 +1120,475 @@ let unions () =
 (* A value read and written through any JSON, a tuple of four, an object
    that is only written, and the small pieces a caller writing JSON by hand
    reaches for. *)
+(* ------------------------------------------------------------------ *)
+(* Any JSON, its integers exact *)
+
+(* Each value's constructor and contents, so [Int 1L] and [Number 1.], which
+   [Value.equal] holds equal, are told apart. *)
+let rec kind = function
+  | V.Null -> "null"
+  | V.Bool b -> Printf.sprintf "bool %b" b
+  | V.Int n -> "int " ^ Int64.to_string n
+  | V.Number f -> Printf.sprintf "number %.17g" f
+  | V.String s -> "string " ^ s
+  | (V.Date_time _ | V.Date _ | V.Time _) as v -> "date " ^ V.to_string v
+  | V.Array items -> "[" ^ String.concat "; " (List.map kind items) ^ "]"
+  | V.Object members ->
+      "{"
+      ^ String.concat "; " (List.map (fun (n, v) -> n ^ ": " ^ kind v) members)
+      ^ "}"
+
+let read_kind text =
+  match J.Json.decode J.Value.shape text with
+  | Ok v -> kind v
+  | Error ps -> P.list_to_string ps
+
+let exact_integers () =
+  Alcotest.(check string)
+    "a whole number 64 bits hold is an Int, and any other a Number"
+    "[int 1; number -0; int 0; number 1.5; int 9223372036854775807; int \
+     -9223372036854775808; number 9.2233720368547758e+18; number 100; number \
+     10; int 9007199254740993]"
+    (read_kind
+       "[1, -0, 0, 1.5, 9223372036854775807, -9223372036854775808, \
+        9223372036854775808, 1e2, 10.0, 9007199254740993]");
+  Alcotest.(check (result int64 (list string)))
+    "of_value reads an Int past 2^53 exactly" (Ok 9007199254740993L)
+    (Result.map_error
+       (List.map (fun (p : P.t) -> P.code_to_string p.code))
+       (J.of_value J.int64 (V.Int 9007199254740993L)));
+  Alcotest.(check (result int (list string)))
+    "and refuses one past an int" (Error [ "too_large" ])
+    (Result.map_error
+       (List.map (fun (p : P.t) -> P.code_to_string p.code))
+       (J.of_value J.int (V.Int Int64.max_int)));
+  Alcotest.(check string)
+    "to_value writes an integer as an Int" "int 9007199254740993"
+    (match J.to_value J.int64 9007199254740993L with
+    | Ok v -> kind v
+    | Error u -> J.Unwritable.to_string u);
+  Alcotest.(check string)
+    "and an Int is written as its digits" "[9223372036854775807,-1]"
+    (V.to_string (V.Array [ V.Int Int64.max_int; V.Int (-1L) ]));
+  Alcotest.(check (list bool))
+    "Int and Number are equal where they are one number"
+    [ true; false; false; true; true ]
+    [
+      V.equal (V.Int 1L) (V.Number 1.);
+      V.equal (V.Int 9007199254740993L) (V.Number 9007199254740992.);
+      V.equal (V.Number 0.5) (V.Int 0L);
+      V.equal (V.Int 0L) (V.Number (-0.));
+      V.equal (V.Number 1e300) (V.Number 1e300);
+    ]
+
+let dates_and_times () =
+  let date y m d = Option.is_some (V.Date.v ~year:y ~month:m ~day:d) in
+  Alcotest.(check (list bool))
+    "a date is one the calendar has"
+    [ true; true; false; true; false; false; false; true; false ]
+    [
+      date 2024 2 29;
+      date 2000 2 29;
+      date 1900 2 29;
+      date 0 1 1;
+      date 10000 1 1;
+      date 2026 13 1;
+      date 2026 4 31;
+      date 9999 12 31;
+      date 2026 1 0;
+    ];
+  let time h m s ns =
+    Option.is_some (V.Time.v ~hour:h ~minute:m ~second:s ~nanosecond:ns)
+  in
+  Alcotest.(check (list bool))
+    "a time is one a clock shows, a leap second too"
+    [ true; true; false; false; false; true; false ]
+    [
+      time 0 0 0 0;
+      time 23 59 60 0;
+      time 24 0 0 0;
+      time 12 60 0 0;
+      time 12 0 61 0;
+      time 12 0 0 999_999_999;
+      time 12 0 0 1_000_000_000;
+    ];
+  let some = function Some x -> x | None -> Alcotest.fail "not built" in
+  let d = some (V.Date.v ~year:1979 ~month:5 ~day:27) in
+  let t =
+    some (V.Time.v ~hour:7 ~minute:32 ~second:0 ~nanosecond:999_000_000)
+  in
+  let at offset_minutes = V.Date_time.v ~date:d ~time:t ~offset_minutes in
+  Alcotest.(check (list bool))
+    "an offset is within a day"
+    [ true; true; true; false; false ]
+    (List.map Option.is_some
+       [
+         at None;
+         at (Some (-(23 * 60) - 59));
+         at (Some 0);
+         at (Some (24 * 60));
+         at (Some (-(24 * 60)));
+       ]);
+  Alcotest.(check string)
+    "written in JSON as their RFC 3339 text"
+    {|["1979-05-27T07:32:00.999-07:00","1979-05-27T07:32:00.999Z","1979-05-27T07:32:00.999","1979-05-27","07:32:00.999","00:00:00.000000001"]|}
+    (V.to_string
+       (V.Array
+          [
+            V.Date_time (some (at (Some (-420))));
+            V.Date_time (some (at (Some 0)));
+            V.Date_time (some (at None));
+            V.Date d;
+            V.Time t;
+            V.Time (some (V.Time.v ~hour:0 ~minute:0 ~second:0 ~nanosecond:1));
+          ]));
+  Alcotest.(check (list bool))
+    "equal as written: an offset is part of it" [ true; false; false ]
+    [
+      V.equal
+        (V.Date_time (some (at (Some 60))))
+        (V.Date_time (some (at (Some 60))));
+      V.equal
+        (V.Date_time (some (at (Some 60))))
+        (V.Date_time (some (at (Some 0))));
+      V.equal (V.Date d) (V.String "1979-05-27");
+    ];
+  Alcotest.(check (result (triple int int int) (list string)))
+    "of_value reads a Date by date"
+    (Ok (1979, 5, 27))
+    (Result.map_error
+       (List.map (fun (p : P.t) -> P.code_to_string p.code))
+       (J.of_value J.date (V.Date d)))
+
+(* What any value holds as a date-time is the instant wiretype reads, to its
+   millisecond, wherever the offset puts it. *)
+let date_times_are_instants =
+  let gen =
+    QCheck.Gen.(
+      map
+        (fun ((y, m, d), (h, mi, s, ns), off) ->
+          match
+            ( V.Date.v ~year:y ~month:m ~day:d,
+              V.Time.v ~hour:h ~minute:mi ~second:s ~nanosecond:ns )
+          with
+          | Some date, Some time ->
+              V.Date_time.v ~date ~time ~offset_minutes:(Some off)
+          | _ -> None)
+        (triple
+           (triple (int_range 1 9998) (int_range 1 12) (int_range 1 31))
+           (quad (int_range 0 23) (int_range 0 59) (int_range 0 59)
+              (int_bound 999_999_999))
+           (int_range (-1439) 1439)))
+  in
+  QCheck.Test.make ~name:"a date-time read as an instant is that instant"
+    ~count:1000
+    (QCheck.make
+       ~print:(function
+         | Some t -> V.to_string (V.Date_time t) | None -> "not a date")
+       gen)
+    (function
+      | None -> QCheck.assume_fail ()
+      | Some (t : V.Date_time.t) -> (
+          let ms = t.time.nanosecond / 1_000_000 in
+          let read = J.of_value J.instant (V.Date_time t) in
+          match
+            Ptime.of_date_time
+              ( (t.date.year, t.date.month, t.date.day),
+                ( (t.time.hour, t.time.minute, t.time.second),
+                  Option.value ~default:0 t.offset_minutes * 60 ) )
+          with
+          | None -> Result.is_error read
+          | Some p -> (
+              let millis =
+                Ptime.Span.v (0, Int64.mul (Int64.of_int ms) 1_000_000_000L)
+              in
+              match (Ptime.add_span p millis, read) with
+              | Some e, Ok r -> Ptime.equal e r
+              | None, Error _ -> true
+              | _ -> false)))
+
+let every_int64 =
+  QCheck.Test.make ~name:"any 64-bit integer reads back as itself" ~count:1000
+    QCheck.int64 (fun n ->
+      String.equal (read_kind (Int64.to_string n)) ("int " ^ Int64.to_string n))
+
+(* A number written reads back as itself, its whole numbers past 2^53
+   among them; and digits are read where a double is them exactly, as an
+   int64 says it is. *)
+let exact_numbers =
+  let doubles =
+    QCheck.(
+      oneof
+        [
+          float;
+          map
+            (fun (m, k) -> Float.ldexp (Float.of_int m) k)
+            (pair
+               (int_range (-(1 lsl 53) + 1) ((1 lsl 53) - 1))
+               (int_range 0 970));
+        ])
+  in
+  [
+    QCheck.Test.make ~name:"a number written reads back as itself" ~count:2000
+      doubles (fun f ->
+        QCheck.assume (Float.is_finite f);
+        match J.Json.encode J.number f with
+        | Error _ -> false
+        | Ok text -> (
+            match J.Json.decode J.number text with
+            | Ok g -> Float.equal f g
+            | Error _ -> false));
+    QCheck.Test.make ~name:"digits read where a double is them exactly"
+      ~count:2000
+      QCheck.(
+        oneof
+          [
+            int64;
+            map
+              (fun n -> Int64.add 9007199254740992L (Int64.of_int n))
+              (int_range (-4) 1000);
+          ])
+      (fun n ->
+        let exact = V.equal (V.Int n) (V.Number (Int64.to_float n)) in
+        match J.Json.decode J.number (Int64.to_string n) with
+        | Ok f -> exact && Float.equal f (Int64.to_float n)
+        | Error _ -> not exact);
+  ]
+
+(* Every integer is written in its decimal digits, as the standard library
+   spells it: the writer makes them itself, so the two are held alike at
+   every width, the ends included. *)
+let integers_written =
+  let written shape v =
+    match J.Json.encode shape v with
+    | Ok s -> s
+    | Error u -> J.Unwritable.to_string u
+  in
+  let ints =
+    QCheck.(
+      oneof
+        [
+          int;
+          int_small;
+          oneof_list [ 0; 9; 10; -1; -10; Int.max_int; Int.min_int ];
+        ])
+  and int64s =
+    QCheck.(
+      oneof
+        [
+          int64;
+          map Int64.of_int int_small;
+          oneof_list
+            [
+              0L;
+              9L;
+              -9L;
+              10L;
+              -10L;
+              Int64.max_int;
+              Int64.min_int;
+              Int64.of_int Int.max_int;
+              Int64.of_int Int.min_int;
+              Int64.succ (Int64.of_int Int.max_int);
+              Int64.pred (Int64.of_int Int.min_int);
+            ];
+        ])
+  in
+  [
+    QCheck.Test.make ~name:"an int is written as string_of_int spells it"
+      ~count:2000 ints (fun n ->
+        String.equal (written J.int n) (string_of_int n)
+        && String.equal
+             (written J.number (Float.of_int (n asr 11)))
+             (string_of_int (n asr 11)));
+    QCheck.Test.make ~name:"an int64 is written as Int64.to_string spells it"
+      ~count:2000 int64s (fun n ->
+        String.equal (written J.int64 n) (Int64.to_string n)
+        && String.equal
+             (written J.Value.shape (J.Value.Int n))
+             (Int64.to_string n));
+  ]
+
+(* Text is written as Text.quote spells it where it is UTF-8, as a value, a
+   member's name and a map's key alike, and refused where it is not, at its
+   place: what the writer checks it checks as the standard library does. *)
+let texts_checked =
+  let gen =
+    QCheck.Gen.(
+      let piece =
+        oneof_weighted
+          [
+            (4, string_size ~gen:printable (int_range 0 6));
+            ( 2,
+              oneof_list
+                [ "é"; "😀"; "\u{FFFF}"; "\u{10FFFF}"; "\"\\\n\t\x01\x7F" ] );
+            (1, map (String.make 1) char);
+            ( 1,
+              oneof_list
+                [
+                  "\xC0\x80";
+                  "\xED\xA0\x80";
+                  "\xF4\x90\x80\x80";
+                  "\xE2\x82";
+                  "\x80";
+                  "\xFF";
+                ] );
+          ]
+      in
+      map (String.concat "") (list_size (int_range 0 5) piece))
+  in
+  QCheck.Test.make
+    ~name:"text is written quoted where it is UTF-8, refused where not"
+    ~count:3000 (QCheck.make ~print:String.escaped gen) (fun s ->
+      let valid = String.is_valid_utf_8 s in
+      let expect wanted = function
+        | Ok w -> valid && String.equal w wanted
+        | Error (u : J.Unwritable.t) ->
+            (not valid) && u.code = J.Unwritable.Not_utf8
+      in
+      let q = J.Text.quote s in
+      expect q (J.Json.encode J.string s)
+      && expect
+           ("{" ^ q ^ ":null}")
+           (J.Json.encode J.Value.shape (J.Value.Object [ (s, J.Value.Null) ]))
+      && expect
+           ("{" ^ q ^ ":1}")
+           (J.Json.encode (J.dict ~key:J.string ~value:J.int ()) [ (s, 1) ])
+      && expect ("[" ^ q ^ "]") (J.Json.encode (J.list J.string) [ s ]))
+
+(* A value written while another is being written -- by a print function
+   that writes JSON of its own -- and values written on several domains at
+   once are each written whole. *)
+let written_within_writing () =
+  let inner = J.list J.int in
+  let outer =
+    J.map
+      ~print:(fun l ->
+        match J.Json.encode inner l with
+        | Ok s -> s
+        | Error u -> J.Unwritable.to_string u)
+      J.string
+  in
+  Alcotest.(check (result string string))
+    "the inner whole, then the outer" (Ok {|["[1,2,3]","[4]"]|})
+    (Result.map_error J.Unwritable.to_string
+       (J.Json.encode (J.list outer) [ [ 1; 2; 3 ]; [ 4 ] ]));
+  let big = List.init 100_000 Fun.id in
+  let expected n = "[" ^ String.concat "," (List.init n string_of_int) ^ "]" in
+  let each n () =
+    List.for_all
+      (fun k ->
+        let l = List.init ((k * 7 mod 50) + n) Fun.id in
+        match J.Json.encode inner l with
+        | Ok s -> String.equal s (expected (List.length l))
+        | Error _ -> false)
+      (List.init 300 Fun.id)
+    && (match J.Json.encode inner big with
+      | Ok s -> String.length s > 500_000
+      | Error _ -> false)
+    && J.Json.encode inner [ n ] = Ok ("[" ^ string_of_int n ^ "]")
+  in
+  let domains = List.init 4 (fun n -> Domain.spawn (each n)) in
+  Alcotest.(check (list bool))
+    "every domain wrote each whole" [ true; true; true; true ]
+    (List.map Domain.join domains)
+
+(* ------------------------------------------------------------------ *)
+(* Written with an indent *)
+
+let indented () =
+  let indent2 shape v =
+    match J.Json.encode ~indent:2 shape v with
+    | Ok s -> s
+    | Error u -> J.Unwritable.to_string u
+  in
+  Alcotest.(check string)
+    "a line a member, two spaces a level"
+    "{\n\
+    \  \"x\": 1,\n\
+    \  \"y\": 2,\n\
+    \  \"note\": \"a\",\n\
+    \  \"tags\": [\n\
+    \    \"p\",\n\
+    \    \"q\"\n\
+    \  ]\n\
+     }"
+    (indent2 move { x = 1; y = 2; note = Some "a"; tags = [ "p"; "q" ] });
+  Alcotest.(check string)
+    "an empty list and object stay on their line" "[\n  [],\n  {}\n]"
+    (indent2 (J.tuple2 (J.list J.int) J.Value.shape) ([], V.Object []));
+  Alcotest.(check string)
+    "text is never indented, whatever it holds"
+    "{\n  \"a,{[\": \"x\\\":[1, 2]\\\\\"\n}"
+    (indent2 J.Value.shape (V.Object [ ("a,{[", V.String "x\":[1, 2]\\") ]));
+  Alcotest.(check string) "a scalar alone is itself" "3" (indent2 J.int 3);
+  Alcotest.(check (result string string))
+    "an indent past 10 is 10, as JavaScript's JSON.stringify has it"
+    (Ok ("[\n" ^ String.make 10 ' ' ^ "1\n]"))
+    (Result.map_error J.Unwritable.to_string
+       (J.Json.encode ~indent:max_int (J.list J.int) [ 1 ]));
+  let written indent =
+    match
+      J.Json.encode ?indent move { x = 1; y = 2; note = None; tags = [ "p" ] }
+    with
+    | Ok s -> s
+    | Error u -> J.Unwritable.to_string u
+  in
+  Alcotest.(check (list string))
+    "an indent below 1 is minified"
+    [ written None; written None ]
+    [ written (Some 0); written (Some (-3)) ]
+
+let indented_means_the_same =
+  let gen =
+    QCheck.Gen.(
+      sized
+      @@ fix (fun self n ->
+          if n <= 0 then
+            oneof
+              [
+                return V.Null;
+                map (fun b -> V.Bool b) bool;
+                map (fun i -> V.Int i) int64;
+                map
+                  (fun s -> V.String s)
+                  (string_size ~gen:printable (int_bound 6));
+              ]
+          else
+            oneof
+              [
+                map
+                  (fun l -> V.Array l)
+                  (list_size (int_bound 4) (self (n / 2)));
+                map
+                  (fun l ->
+                    V.Object
+                      (List.sort_uniq
+                         (fun (a, _) (b, _) -> String.compare a b)
+                         l))
+                  (list_size (int_bound 4)
+                     (pair
+                        (string_size ~gen:printable (int_bound 4))
+                        (self (n / 2))));
+              ]))
+  in
+  QCheck.Test.make ~name:"what is indented reads as what is not" ~count:500
+    (QCheck.make
+       ~print:(fun (v, indent) ->
+         Printf.sprintf "%d: %s" indent (V.to_string v))
+       QCheck.Gen.(pair gen (int_range 1 8)))
+    (fun (v, indent) ->
+      match
+        (J.Json.encode J.Value.shape v, J.Json.encode ~indent J.Value.shape v)
+      with
+      | Ok flat, Ok wide -> (
+          match
+            (J.Json.decode J.Value.shape flat, J.Json.decode J.Value.shape wide)
+          with
+          | Ok a, Ok b -> String.equal (kind a) (kind b)
+          | _ -> false)
+      | _ -> false)
+
 let values () =
   let m = { x = 1; y = 2; note = None; tags = [ "a" ] } in
   (match J.to_value move m with
@@ -933,17 +1636,17 @@ let values () =
   Alcotest.(check (list problem))
     "a limit of none"
     [ ("", "too_deep") ]
-    (match J.decode ~max_depth:0 J.Value.json "[]" with
+    (match J.Json.decode ~max_depth:0 J.Value.shape "[]" with
     | Ok _ -> []
     | Error ps ->
         List.map (fun (p : P.t) -> (P.path p.at, P.code_to_string p.code)) ps);
   Alcotest.(check bool)
     "but a scalar" true
-    (Result.is_ok (J.decode ~max_depth:0 J.Value.json "1"));
+    (Result.is_ok (J.Json.decode ~max_depth:0 J.Value.shape "1"));
   Alcotest.(check bool)
     "a limit of two" true
-    (Result.is_ok (J.decode ~max_depth:2 J.Value.json "[[]]")
-    && Result.is_error (J.decode ~max_depth:2 J.Value.json "[[[]]]"))
+    (Result.is_ok (J.Json.decode ~max_depth:2 J.Value.shape "[[]]")
+    && Result.is_error (J.Json.decode ~max_depth:2 J.Value.shape "[[[]]]"))
 
 type nest = Nest of nest list
 
@@ -974,7 +1677,7 @@ let only_itself () =
   let read name shape text expected =
     Alcotest.(check (result int string))
       name expected
-      (Result.map_error P.list_to_string (J.decode shape text))
+      (Result.map_error P.list_to_string (J.Json.decode shape text))
   in
   let write name shape v expected =
     Alcotest.(check (result string string)) name expected (written shape v)
@@ -987,8 +1690,8 @@ let only_itself () =
   let rec bare n = if n = 0 then J.int else J.rec' (lazy (bare (n - 1))) in
   read "itself alone is read as nothing" (bare times) "1"
     (Error
-       "the document: This is described only as itself, which reads nothing. \
-        (malformed)");
+       "1:1: the document: This is described only as itself, which reads \
+        nothing. (malformed)");
   write "nor written" (bare times) 1
     (Error
        "the value: This is described only as itself, which writes nothing. \
@@ -999,8 +1702,8 @@ let only_itself () =
   in
   read "through a map" (mapped times) "1"
     (Error
-       "the document: This is described only as itself, which reads nothing. \
-        (malformed)");
+       "1:1: the document: This is described only as itself, which reads \
+        nothing. (malformed)");
   write "through a map, written" (mapped times) 1
     (Error
        "the value: This is described only as itself, which writes nothing. \
@@ -1016,7 +1719,8 @@ let only_itself () =
   in
   read "inside what it reads" (sorts times) "[1]"
     (Error
-       "[0]: This is described only as itself, which reads nothing. (malformed)");
+       "1:2: [0]: This is described only as itself, which reads nothing. \
+        (malformed)");
   write "through a value of several sorts" (sorts times) 1
     (Error
        "the value: This is described only as itself, which writes nothing. \
@@ -1025,8 +1729,8 @@ let only_itself () =
   let rec cycle = lazy (J.rec' cycle) in
   read "one that comes back to itself for ever" (J.rec' cycle) "1"
     (Error
-       "the document: This is described only as itself, which reads nothing. \
-        (malformed)");
+       "1:1: the document: This is described only as itself, which reads \
+        nothing. (malformed)");
   write "nor written, for ever" (J.rec' cycle) 1
     (Error
        "the value: This is described only as itself, which writes nothing. \
@@ -1036,10 +1740,10 @@ let only_itself () =
   let chain = Some { next = Some { next = None } } in
   Alcotest.(check (result string string))
     "and an option of the group, derived" (Ok {|{"next":{"next":null}}|})
-    (written chain_json chain);
+    (written chain_shape chain);
   Alcotest.(check bool)
     "read back" true
-    (J.decode chain_json {|{"next":{"next":null}}|} = Ok chain)
+    (J.Json.decode chain_shape {|{"next":{"next":null}}|} = Ok chain)
 
 let malformed_descriptions () =
   let refused (type a) name message (f : unit -> a) =
@@ -1109,17 +1813,18 @@ let malformed_descriptions () =
     "but bounds that one value meets are bounds" true
     (List.for_all Result.is_ok
        [
-         J.decode (J.int_bounded ~min:3 ~max:3 ()) "3" |> Result.map ignore;
-         J.decode (J.number_bounded ~min:1. ~max:1. ()) "1" |> Result.map ignore;
-         J.decode (J.string_bounded ~min_length:0 ~max_length:0 ()) {|""|}
+         J.Json.decode (J.int_bounded ~min:3 ~max:3 ()) "3" |> Result.map ignore;
+         J.Json.decode (J.number_bounded ~min:1. ~max:1. ()) "1"
          |> Result.map ignore;
-         J.decode (J.list ~min_items:1 ~max_items:1 J.int) "[1]"
+         J.Json.decode (J.string_bounded ~min_length:0 ~max_length:0 ()) {|""|}
+         |> Result.map ignore;
+         J.Json.decode (J.list ~min_items:1 ~max_items:1 J.int) "[1]"
          |> Result.map ignore;
        ]);
   Alcotest.(check bool)
     "but one every number meets is none" true
     (Result.is_ok
-       (J.decode
+       (J.Json.decode
           (J.number_bounded ~min:Float.neg_infinity ~max:Float.infinity
              ~above:Float.neg_infinity ~below:Float.infinity ())
           "-1e308"));
@@ -1151,7 +1856,7 @@ let malformed_descriptions () =
   refused "an optional member over a nullable" (over "integer or null")
     (opt (J.nullable J.int));
   refused "over null" (over "null") (opt (J.null ()));
-  refused "over any JSON, whose Null is null" (over "JSON") (opt J.Value.json);
+  refused "over any JSON, whose Null is null" (over "JSON") (opt J.Value.shape);
   refused "over a kind of a nullable" (over "maybe") (opt maybe);
   refused "over a value of several sorts that reads null" (over "cell")
     (opt cell);
@@ -1176,7 +1881,7 @@ let malformed_descriptions () =
            ~enc:Fun.id
       |> J.Object.finish);
   refused "an option of null" (nested "null") (fun () -> J.nullable (J.null ()));
-  refused "of any JSON" (nested "JSON") (fun () -> J.nullable J.Value.json);
+  refused "of any JSON" (nested "JSON") (fun () -> J.nullable J.Value.shape);
   refused "of a kind of a nullable" (nested "maybe") (fun () ->
       J.nullable maybe);
   refused "of a value of several sorts that reads null" (nested "cell")
@@ -1311,20 +2016,11 @@ let malformed_descriptions () =
    holds -- so the server never takes what the browser refuses. This suite
    checks the server's answer; the browser's is the Zod rows' to check. *)
 let kinds =
-  let row =
-    J.Object.map (fun text server zod ->
-        (text, server, Option.value zod ~default:(Some server)))
-    |> J.Object.mem "text" J.string
-    |> J.Object.mem "server" J.bool
-    |> J.Object.mem "zod" ~absent:None
-         (J.map ~parse:Option.some (J.nullable J.bool))
-    |> J.Object.finish
-  in
   lazy
     (let text =
        In_channel.with_open_bin "fixtures/kinds.json" In_channel.input_all
      in
-     match J.decode (J.dict ~key:J.string ~value:(J.list row) ()) text with
+     match J.Json.decode Fixtures.Rows.kind_rows text with
      | Ok kinds -> kinds
      | Error ps -> Alcotest.fail (P.list_to_string ps))
 
@@ -1337,7 +2033,7 @@ let long_label () =
     let uri = "https://xn--" ^ String.make length 'a' ^ ".com/" in
     let text = V.to_string (V.String uri) in
     let before = Gc.allocated_bytes () in
-    let read = J.decode J.uri text in
+    let read = J.Json.decode J.uri text in
     let after = Gc.allocated_bytes () in
     Alcotest.(check bool) "refused" false (Result.is_ok read);
     after -. before
@@ -1353,11 +2049,11 @@ let kind_rows name shape () =
   | None -> Alcotest.failf "fixtures/kinds.json has no %s" name
   | Some rows ->
       List.iter
-        (fun (text, server, _) ->
+        (fun (r : Fixtures.Rows.kind_row) ->
           Alcotest.(check bool)
-            (Printf.sprintf "%s %S" name text)
-            server
-            (Result.is_ok (J.decode shape (V.to_string (V.String text)))))
+            (Printf.sprintf "%s %S" name r.text)
+            r.server
+            (Result.is_ok (J.Json.decode shape (V.to_string (V.String r.text)))))
         rows
 
 let malformed () =
@@ -1386,7 +2082,7 @@ let order_number =
 let own_kinds () =
   Alcotest.(check (result int (list problem)))
     "read by its parse" (Ok 42)
-    (Result.map_error (fun _ -> []) (J.decode order_number {|"ord-42"|}));
+    (Result.map_error (fun _ -> []) (J.Json.decode order_number {|"ord-42"|}));
   Alcotest.(check (list problem))
     "its refusal is at its place"
     [ ("[1]", "malformed") ]
@@ -1394,7 +2090,7 @@ let own_kinds () =
   Alcotest.(check (list string))
     "in parse's words"
     [ "An order number is ord- and digits." ]
-    (match J.decode order_number {|"7"|} with
+    (match J.Json.decode order_number {|"7"|} with
     | Ok _ -> []
     | Error ps -> List.map (fun (p : P.t) -> p.message) ps);
   Alcotest.(check (list problem))
@@ -1410,7 +2106,7 @@ let own_kinds () =
   Alcotest.(check (result string string))
     "and without print, only read" (Error "read_only")
     (code
-       (J.encode
+       (J.Json.encode
           (J.kind ~kind:"order number" ~parse:order_number_of J.string)
           42));
   Alcotest.(check (list string))
@@ -1426,7 +2122,7 @@ let round_trip name shape gen ~equal ~print =
       | Error m ->
           QCheck.Test.fail_reportf "%s cannot be written: %s" (print v) m
       | Ok s -> (
-          match J.decode shape s with
+          match J.Json.decode shape s with
           | Ok w -> equal v w
           | Error ps -> QCheck.Test.fail_report (P.list_to_string ps)))
 
@@ -1486,7 +2182,7 @@ let spellings () =
   let round shape text expected =
     Alcotest.(check (result string string))
       text (Ok expected)
-      (match J.decode shape (V.to_string (V.String text)) with
+      (match J.Json.decode shape (V.to_string (V.String text)) with
       | Error _ -> Error "refused"
       | Ok v -> written shape v)
   in
@@ -1504,13 +2200,15 @@ let spellings () =
   round J.base64 "QR==" {|"QQ=="|};
   Alcotest.(check bool)
     "a uuid is a Uuidm.t" true
-    (match J.decode (J.uuid ()) {|"01890A5D-AC96-7A3B-9E5A-5F1C2A7B8C9D"|} with
+    (match
+       J.Json.decode (J.uuid ()) {|"01890A5D-AC96-7A3B-9E5A-5F1C2A7B8C9D"|}
+     with
     | Ok u ->
         Option.equal Uuidm.equal (Some u)
           (Uuidm.of_string "01890a5d-ac96-7a3b-9e5a-5f1c2a7b8c9d")
     | Error _ -> false);
   let unspellable shape u =
-    match J.encode shape u with
+    match J.Json.encode shape u with
     | Error { code = J.Unwritable.Unspellable; _ } -> true
     | Ok _ | Error _ -> false
   in
@@ -1527,7 +2225,7 @@ let spellings () =
     ];
   Alcotest.(check bool)
     "an instant is a Ptime.t" true
-    (match J.decode J.instant {|"1970-01-01T00:00:00Z"|} with
+    (match J.Json.decode J.instant {|"1970-01-01T00:00:00Z"|} with
     | Ok t -> Ptime.equal t Ptime.epoch
     | Error _ -> false);
   Alcotest.(check (list (result string string)))
@@ -1541,7 +2239,7 @@ let spellings () =
        [ Ptime.min; Ptime.max; Ptime.v (-1, 86_399_999_999_999_999L) ]);
   Alcotest.(check bool)
     "a duration is an Mtime.Span.t" true
-    (match J.decode J.duration {|"PT1.5S"|} with
+    (match J.Json.decode J.duration {|"PT1.5S"|} with
     | Ok d -> Mtime.Span.equal d (Mtime.Span.of_uint64_ns 1_500_000_000L)
     | Error _ -> false);
   Alcotest.(check (list (result string string)))
@@ -1591,7 +2289,7 @@ type placed = {
 let derived_fields_keep_their_names () =
   let ctx = J.Schema.create () in
   ignore
-    (J.Schema.walk ctx J.Schema.Encode ~at:"placed" placed_json : J.Schema.t);
+    (J.Schema.walk ctx J.Schema.Encode ~at:"placed" placed_shape : J.Schema.t);
   let rec object_of = function
     | J.Schema.Object o -> Some o
     | J.Schema.Described { schema; _ } -> object_of schema
@@ -1665,30 +2363,43 @@ type login = {
 }
 [@@deriving wiretype]
 
+(* A declared polymorphic variant described by hand, as any type can be. *)
+type switch =
+  ([ `On | `Off ]
+  [@with
+    J.map
+      ~parse:(fun b -> if b then `On else `Off)
+      ~print:(function `On -> true | `Off -> false)
+      J.bool])
+[@@deriving wiretype]
+
 let derived_attributes () =
+  Alcotest.(check (result string string))
+    "a polymorphic variant's [@with] is what is written" (Ok "[true,false]")
+    (written (J.list switch_shape) [ `On; `Off ]);
   Alcotest.(check (result string string))
     "a group of two, each through the other"
     (Ok {|{"type":"add","l":{"type":"num","n":1},"r":{"type":"num","n":2}}|})
-    (written expr_json (Add { l = Num { n = 1 }; r = Num { n = 2 } }));
+    (written expr_shape (Add { l = Num { n = 1 }; r = Num { n = 2 } }));
   Alcotest.(check (result string string))
     "kebab words" (Ok {|["red","dark-blue"]|})
-    (written (J.list hue_json) [ Red; Dark_blue ]);
-  Alcotest.(check string) "named by [@@kind]" "hue" (J.name hue_json);
+    (written (J.list hue_shape) [ Red; Dark_blue ]);
+  Alcotest.(check string) "named by [@@kind]" "hue" (J.name hue_shape);
   Alcotest.(check (list problem))
     "an int64's bounds, and an item's [@with]"
     [ ("id", "too_large"); ("tags[0]", "too_long") ]
     (problems
        {|{"user":"a","password":"p","id":11,"shout":"x","tags":["long"]}|}
-       login_json);
+       login_shape);
   match
-    J.decode login_json
+    J.Json.decode login_shape
       {|{"user":"a","password":"p","id":2,"shout":"hey","tags":[]}|}
   with
   | Error ps -> Alcotest.failf "a login: %s" (P.list_to_string ps)
   | Ok l ->
       Alcotest.(check string) "a field's [@with]" "HEY" l.shout;
       let ctx = J.Schema.create () in
-      let root = J.Schema.walk ctx J.Schema.Encode ~at:"login" login_json in
+      let root = J.Schema.walk ctx J.Schema.Encode ~at:"login" login_shape in
       Alcotest.(check bool)
         "a write-only member is in no answer" false
         (contains
@@ -1754,7 +2465,7 @@ let derived_qualified () =
       J.Schema.Zod.components components )
   in
   Alcotest.(check (pair string string))
-    "the same schema" (schema Short.json) (schema Qualified.json)
+    "the same schema" (schema Short.shape) (schema Qualified.shape)
 
 (* A time is a [Ptime.t] or an [Mtime.Span.t] and a UUID a [Uuidm.t], and
    the deriver describes each by its kind. *)
@@ -1772,8 +2483,8 @@ let derived_times () =
   in
   Alcotest.(check (result string string))
     "a UUID, an instant and durations, read and written back" (Ok text)
-    (match J.decode booking_json text with
-    | Ok b -> written booking_json b
+    (match J.Json.decode booking_shape text with
+    | Ok b -> written booking_shape b
     | Error ps -> Error (P.list_to_string ps))
 
 let derived_awkward () =
@@ -1781,44 +2492,44 @@ let derived_awkward () =
     "the pipe in scope is the caller's" 1 (Awkward.( |> ) 1 2);
   Alcotest.(check (result string string))
     "a group mixing parameters" (Ok {|{"cells":[{"left":1,"right":2}]}|})
-    (written Awkward.grid_json { cells = [ { left = 1; right = 2 } ] });
+    (written Awkward.grid_shape { cells = [ { left = 1; right = 2 } ] });
   Alcotest.(check (result string string))
     "a parameter beside a type of its name"
     (Ok {|{"fixed":{"s":"x"},"free":3}|})
-    (written (Awkward.holder_json J.int) { fixed = { s = "x" }; free = 3 });
+    (written (Awkward.holder_shape J.int) { fixed = { s = "x" }; free = 3 });
   Alcotest.(check (list problem))
     "exclusive bounds"
     [ ("r", "too_large") ]
-    (problems {|{"r":1}|} Awkward.ratio_json)
+    (problems {|{"r":1}|} Awkward.ratio_shape)
 
 let derived () =
   let ok shape text =
-    Result.map_error (List.map P.to_string) (J.decode shape text)
+    Result.map_error (List.map P.to_string) (J.Json.decode shape text)
   in
   let enc shape v = written shape v in
   Alcotest.(check (result string (list string)))
     "a record, its defaults, key and keyword"
     (Ok {|{"row":3,"col":4,"as":"black","size":19}|})
-    (Result.bind (ok placed_json {|{"row":3,"col":4}|}) (fun v ->
-         Result.map_error (fun e -> [ e ]) (enc placed_json v)));
+    (Result.bind (ok placed_shape {|{"row":3,"col":4}|}) (fun v ->
+         Result.map_error (fun e -> [ e ]) (enc placed_shape v)));
   Alcotest.(check (list problem))
     "its bounds"
     [ ("row", "too_large"); ("note", "too_long") ]
-    (problems {|{"row":19,"col":0,"note":"longer"}|} placed_json);
+    (problems {|{"row":19,"col":0,"note":"longer"}|} placed_shape);
   Alcotest.(check (result string string))
     "an enum's words" (Ok {|["black_side","not_a_side"]|})
-    (enc (J.list side_json) [ Black_side; Not_a_side ]);
+    (enc (J.list side_shape) [ Black_side; Not_a_side ]);
   Alcotest.(check (result string string))
     "a union by its tag" (Ok {|[{"type":"find","rank":3},{"type":"wait"}]|})
-    (enc (J.list order_json) [ Find { rank = 3; minutes = None }; Wait ]);
-  (match ok order_json {|{"id":"x","type":"cancel"}|} with
+    (enc (J.list order_shape) [ Find { rank = 3; minutes = None }; Wait ]);
+  (match ok order_shape {|{"id":"x","type":"cancel"}|} with
   | Ok (Cancel { id }) -> Alcotest.(check string) "a case read, tag last" "x" id
   | Ok _ | Error _ -> Alcotest.fail "a cancel");
   Alcotest.(check (result string string))
     "a polymorphic variant, its tag named" (Ok {|{"kind":"dot"}|})
-    (enc shape_json `Dot);
+    (enc shape_shape `Dot);
   (match
-     ok tree_json
+     ok tree_shape
        {|{"label":"a","children":[{"label":"b","children":[{"label":"c"}]}]}|}
    with
   | Ok t ->
@@ -1826,7 +2537,7 @@ let derived () =
   | Error ps -> Alcotest.failf "a tree: %s" (String.concat "; " ps));
   Alcotest.(check (result string string))
     "a parameter, and camelCase" (Ok {|{"inside":true,"count":2}|})
-    (enc (boxed_json J.bool) { inside = true; count = 2 })
+    (enc (boxed_shape J.bool) { inside = true; count = 2 })
 
 (* A recursive type's description is built as its module loads: one first
    built on a request is built by every domain reading it at once, and all
@@ -1838,7 +2549,7 @@ let derived_built () =
   in
   Alcotest.(check (list bool))
     "a type that holds itself, and a group of two" [ true; true; true ]
-    [ built tree_json; built expr_json; built operands_json ]
+    [ built tree_shape; built expr_shape; built operands_shape ]
 
 (* How many of four domains' [read]s raised, each round all four released
    at once on a description [make] makes fresh, so its every description of
@@ -1882,8 +2593,8 @@ let derived_shared () =
   Alcotest.(check int)
     "no reader raised" 0
     (raised_across_domains
-       (fun () -> grove_json J.int)
-       (fun grove -> ignore (J.decode grove deep : (_, _) result)))
+       (fun () -> grove_shape J.int)
+       (fun grove -> ignore (J.Json.decode grove deep : (_, _) result)))
 
 (* And one written by hand, whichever way it is reached: read, written,
    walked for a schema, named. *)
@@ -1914,8 +2625,8 @@ let itself_shared () =
     (fun (name, use) ->
       Alcotest.(check int) name 0 (raised_across_domains bush use))
     [
-      ("read", fun b -> ignore (J.decode b (text 40) : (_, _) result));
-      ("written", fun b -> ignore (J.encode b (value 40) : (_, _) result));
+      ("read", fun b -> ignore (J.Json.decode b (text 40) : (_, _) result));
+      ("written", fun b -> ignore (J.Json.encode b (value 40) : (_, _) result));
       ( "walked",
         fun b ->
           ignore
@@ -1942,7 +2653,7 @@ let nested_unions () =
   in
   let allocated text =
     let before = Gc.allocated_bytes () in
-    (match J.decode negated_json text with
+    (match J.Json.decode negated_shape text with
     | Ok _ -> ()
     | Error ps -> Alcotest.fail (P.list_to_string ps));
     Gc.allocated_bytes () -. before
@@ -1963,7 +2674,7 @@ let nested_unions () =
    and its bounds, and an enum's exact words. *)
 let derived_schema () =
   let ctx = J.Schema.create () in
-  let root = J.Schema.walk ctx J.Schema.Encode ~at:"placed" placed_json in
+  let root = J.Schema.walk ctx J.Schema.Encode ~at:"placed" placed_shape in
   let doc =
     J.Value.to_string
       (J.Schema.Json_schema.document (J.Schema.components ctx) root)
@@ -1978,12 +2689,12 @@ let derived_schema () =
     "zod bounds" true
     (contains zod "z.int().check(z.gte(0), z.lte(18))");
   let ctx = J.Schema.create () in
-  let side = J.Schema.walk ctx J.Schema.Encode ~at:"side" side_json in
+  let side = J.Schema.walk ctx J.Schema.Encode ~at:"side" side_shape in
   Alcotest.(check string)
     "an enum's words" {|z.enum(["black_side", "white_side", "not_a_side"])|}
     (J.Schema.Zod.of_t side);
   let ctx = J.Schema.create () in
-  let facing = J.Schema.walk ctx J.Schema.Encode ~at:"facing" facing_json in
+  let facing = J.Schema.walk ctx J.Schema.Encode ~at:"facing" facing_shape in
   Alcotest.(check string)
     "an enum's doc comment"
     {|{"type":"string","enum":["north","south"],"description":"Which way it faces."}|}
@@ -1992,17 +2703,17 @@ let derived_schema () =
   let walk at d =
     ignore (J.Schema.walk ctx J.Schema.Encode ~at d : J.Schema.t)
   in
-  walk "ints" (boxed_json J.int);
-  walk "texts" (boxed_json J.string);
+  walk "ints" (boxed_shape J.int);
+  walk "texts" (boxed_shape J.string);
   Alcotest.(check (list string))
     "a parameterised type, twice with two arguments, in each place it is" []
     (List.map J.Schema.error_to_string (J.Schema.errors ctx)
     @ List.map fst (J.Schema.components ctx));
   Alcotest.(check string)
     "and named only by [@@kind]" "labelled"
-    (J.name (labelled_json J.int));
+    (J.name (labelled_shape J.int));
   let ctx = J.Schema.create () in
-  let steer = J.Schema.walk ctx J.Schema.Encode ~at:"steer" steer_json in
+  let steer = J.Schema.walk ctx J.Schema.Encode ~at:"steer" steer_shape in
   Alcotest.(check bool)
     "a union's" true
     (contains
@@ -2011,7 +2722,7 @@ let derived_schema () =
        {|"description":"A turn taken."|})
 
 (* An option is described as any member is: read-only, with examples. Any
-   JSON is described by [Value.json], through whatever alias names it, and an
+   JSON is described by [Value.shape], through whatever alias names it, and an
    array whatever [Array] is in scope. *)
 module Profile = struct
   module Array = struct
@@ -2049,9 +2760,9 @@ let derived_deprecated () =
     (Result.map
        (fun (r : Renamed.t) -> r.fresh)
        (Result.map_error P.list_to_string
-          (J.decode Renamed.json {|{"old":1,"older":2,"fresh":3}|})));
+          (J.Json.decode Renamed.shape {|{"old":1,"older":2,"fresh":3}|})));
   let ctx = J.Schema.create () in
-  let root = J.Schema.walk ctx J.Schema.Encode ~at:"renamed" Renamed.json in
+  let root = J.Schema.walk ctx J.Schema.Encode ~at:"renamed" Renamed.shape in
   Alcotest.(check bool)
     "and no document's" false
     (contains
@@ -2072,20 +2783,20 @@ type account = {
 let access () =
   Alcotest.(check (result string string))
     "a write-only member is never written" (Ok {|{"name":"a","id":1}|})
-    (written account_json { name = "a"; id = 1; password = "secret" });
+    (written account_shape { name = "a"; id = 1; password = "secret" });
   let read shape text =
     Result.map
       (fun a -> (a.id, a.password))
-      (Result.map_error P.list_to_string (J.decode shape text))
+      (Result.map_error P.list_to_string (J.Json.decode shape text))
   in
   Alcotest.(check (result (pair int string) string))
     "a read-only member sent is ignored, and read as its absent"
     (Ok (0, "p"))
-    (read account_json {|{"name":"a","id":5,"password":"p"}|});
+    (read account_shape {|{"name":"a","id":5,"password":"p"}|});
   Alcotest.(check (result (pair int string) string))
     "a request as its schema describes it"
     (Ok (0, "p"))
-    (read account_json {|{"name":"a","password":"p"}|});
+    (read account_shape {|{"name":"a","password":"p"}|});
   let strict =
     J.Object.map (fun name id password -> { name; id; password })
     |> J.Object.mem "name" J.string ~enc:(fun a -> a.name)
@@ -2101,10 +2812,10 @@ let access () =
   Alcotest.(check (list problem))
     "and still one member, given once"
     [ ("id", "repeated_member") ]
-    (problems {|{"name":"a","id":1,"id":2,"password":"p"}|} account_json);
+    (problems {|{"name":"a","id":1,"id":2,"password":"p"}|} account_shape);
   let schema dir =
     let ctx = J.Schema.create () in
-    let root = J.Schema.walk ctx dir ~at:"account" account_json in
+    let root = J.Schema.walk ctx dir ~at:"account" account_shape in
     V.to_string (J.Schema.Json_schema.document (J.Schema.components ctx) root)
   in
   Alcotest.(check (pair bool bool))
@@ -2123,7 +2834,7 @@ let derived_options () =
     "not Stdlib's" (Profile.Array.of_list []);
   let walk dir =
     let ctx = J.Schema.create () in
-    let root = J.Schema.walk ctx dir ~at:"profile" Profile.json in
+    let root = J.Schema.walk ctx dir ~at:"profile" Profile.shape in
     J.Value.to_string
       (J.Schema.Json_schema.document (J.Schema.components ctx) root)
   in
@@ -2138,9 +2849,9 @@ let derived_options () =
     (Ok {|{"extra":{"a":[1]},"scores":[1,2]}|})
     (Result.bind
        (Result.map_error P.list_to_string
-          (J.decode Profile.json
+          (J.Json.decode Profile.shape
              {|{"nick":"ann","extra":{"a":[1]},"scores":[1,2]}|}))
-       (written Profile.json))
+       (written Profile.shape))
 
 (* Any text a document may hold: code points from all of Unicode but the
    surrogates, as UTF-8. *)
@@ -2157,6 +2868,99 @@ let unicode n =
               int_range 0 0x7F; int_range 0x80 0xD7FF; int_range 0xE000 0x10FFFF;
             ])))
 
+(* A union built directly, whose first case's tag JSON cannot write: no
+   JSON document has it, so none is read as that case, null least of all,
+   and a value of that case is not written; TOML writes it, and reads it. *)
+type tagged = A | B
+
+let unwritable_tag () =
+  let module S = J.Shape in
+  let case tag v : (tagged, tagged, float) S.case_map =
+    {
+      tag;
+      case_about = { kind = ""; doc = "" };
+      obj = { unknown = S.Skip; fields = S.Build v };
+      build = Some Fun.id;
+    }
+  in
+  let a = case Float.nan A and b = case 1. B in
+  let shape : tagged J.t =
+    S.Object
+      ( { kind = ""; doc = "" },
+        {
+          unknown = S.Skip;
+          fields =
+            S.Cases
+              ( S.Build Fun.id,
+                S.Tagged
+                  {
+                    name = "type";
+                    doc = "";
+                    shape = J.number;
+                    absent = None;
+                    omit = None;
+                    enc = Some Fun.id;
+                    enc_case =
+                      (function
+                      | A -> S.Case_value (a, A)
+                      | B -> S.Case_value (b, B));
+                    cases = [ S.Case a; S.Case b ];
+                  } );
+        } )
+  in
+  let read decode text =
+    match decode shape text with
+    | Ok A -> "A"
+    | Ok B -> "B"
+    | Error [ p ] when String.equal text "type = 2.0\n" -> P.to_string p
+    | Error ps ->
+        String.concat "; "
+          (List.map P.code_to_string (List.map (fun (p : P.t) -> p.code) ps))
+  in
+  Alcotest.(check (list string))
+    "null is no case's tag, and nan is one where it is written"
+    [
+      "unknown_word";
+      "A";
+      "B";
+      "B";
+      "1:8: type: This must be one of nan or 1. (unknown_word)";
+    ]
+    [
+      read J.Json.decode {|{"type": null}|};
+      read J.Toml.decode "type = nan\n";
+      read J.Json.decode {|{"type": 1}|};
+      read J.Toml.decode "type = 1.0\n";
+      read J.Toml.decode "type = 2.0\n";
+    ];
+  Alcotest.(check (list string))
+    "and a value of that case written where it is"
+    [ "type unspellable"; "type = nan\n" ]
+    (List.map
+       (fun r ->
+         match r with
+         | Ok s -> s
+         | Error (e : J.Unwritable.t) ->
+             P.path e.at ^ " " ^ J.Unwritable.code_to_string e.code)
+       [ J.Json.encode shape A; J.Toml.encode shape A ]);
+  let on_day =
+    J.Object.Case.map (2026, 12, 7)
+      (J.Object.map () |> J.Object.finish)
+      ~dec:Fun.id
+  in
+  let dated =
+    J.Object.map Fun.id
+    |> J.Object.case_mem "on" J.date ~enc:Fun.id
+         ~enc_case:(fun () -> J.Object.Case.value on_day ())
+         [ J.Object.Case.make on_day ]
+    |> J.Object.finish
+  in
+  Alcotest.(check (result unit string))
+    "a date's tag read back in TOML, where it is written as a date" (Ok ())
+    (match J.Toml.encode dated () with
+    | Error u -> Error (J.Unwritable.to_string u)
+    | Ok text -> Result.map_error P.list_to_string (J.Toml.decode dated text))
+
 (* What cannot be written is said at its place, with its code: what [encode]
    writes, [decode] reads. *)
 let unwritable () =
@@ -2166,13 +2970,13 @@ let unwritable () =
       (Result.map_error
          (fun (e : J.Unwritable.t) ->
            P.path e.at ^ " " ^ J.Unwritable.code_to_string e.code)
-         (J.encode shape v))
+         (J.Json.encode shape v))
   in
   refused "text that is not UTF-8" J.string "\xff" " not_utf8";
   refused "at its member" move
     { x = 0; y = 0; note = Some "a\xc3"; tags = [] }
     "note not_utf8";
-  refused "a member given twice in any JSON" J.Value.json
+  refused "a member given twice in any JSON" J.Value.shape
     (V.Object [ ("a", V.Array [ V.Object [ ("b", V.Null); ("b", V.Null) ] ]) ])
     "a[0].b repeated_member";
   refused "a map's name written twice"
@@ -2189,10 +2993,10 @@ let unwritable () =
   refused "a number that is no JSON number" J.number Float.nan " unspellable";
   refused "nor an infinite one" (J.list J.number) [ Float.infinity ]
     "[0] unspellable";
-  refused "nor one in any JSON" J.Value.json
+  refused "nor one in any JSON" J.Value.shape
     (V.Object [ ("a", V.Array [ V.Number Float.neg_infinity ]) ])
     "a[0] unspellable";
-  refused "nor any JSON that is one" J.Value.json (V.Number Float.nan)
+  refused "nor any JSON that is one" J.Value.shape (V.Number Float.nan)
     " unspellable";
   refused "a value an enum has no word for"
     (J.enum string_of_int [ 1; 2 ])
@@ -2207,13 +3011,36 @@ let unwritable () =
          [ J.Object.Case.make (case "a") ]
     |> J.Object.finish)
     () "t unspellable";
+  (* Two cases over one object, which only their tags tell apart. *)
+  let point = J.Object.map Fun.id |> J.Object.mem "x" J.int ~enc:Fun.id in
+  let point = J.Object.finish point in
+  let listed = J.Object.Case.map "x" point ~dec:Fun.id
+  and stray = J.Object.Case.map "zzz" point ~dec:Fun.id in
+  let union case =
+    J.Object.map Fun.id
+    |> J.Object.case_mem "type" J.string ~enc:Fun.id
+         ~enc_case:(fun n -> J.Object.Case.value case n)
+         [ J.Object.Case.make listed ]
+    |> J.Object.finish
+  in
+  refused "and one over the object of a case it has" (union stray) 3
+    "type unspellable";
+  Alcotest.(check (result string string))
+    "and so in TOML" (Error "type unspellable")
+    (Result.map_error
+       (fun (e : J.Unwritable.t) ->
+         P.path e.at ^ " " ^ J.Unwritable.code_to_string e.code)
+       (J.Toml.encode (union stray) 3));
+  Alcotest.(check (result string string))
+    "the case it has, over that object, written" (Ok {|{"type":"x","x":3}|})
+    (Result.map_error J.Unwritable.to_string (J.Json.encode (union listed) 3));
   let rec deep n = if n = 0 then V.Null else V.Array [ deep (n - 1) ] in
   Alcotest.(check (result unit string))
     "nested as deep as a reader reads" (Ok ())
-    (Result.map (fun _ -> ()) (written J.Value.json (deep 512)));
+    (Result.map (fun _ -> ()) (written J.Value.shape (deep 512)));
   let said v =
     Result.map ignore
-      (Result.map_error J.Unwritable.to_string (J.encode J.Value.json v))
+      (Result.map_error J.Unwritable.to_string (J.Json.encode J.Value.shape v))
   in
   let first n = String.concat "" (List.init n (fun _ -> "[0]")) in
   (* A log keeps the place a value went deep, never the whole way down. *)
@@ -2235,8 +3062,10 @@ let unwritable () =
     "as a reader says it"
     (Result.map_error (fun e -> [ e ]) (said (deep 513)))
     (Result.map ignore
-       (Result.map_error (List.map P.to_string)
-          (J.decode J.Value.json (String.make 513 '[' ^ String.make 513 ']'))))
+       (Result.map_error
+          (List.map (fun (p : P.t) -> P.to_string { p with place = None }))
+          (J.Json.decode J.Value.shape
+             (String.make 513 '[' ^ String.make 513 ']'))))
 
 (* What [encode] writes, [decode] reads: a value outside a bound its
    description states is refused on writing, at its place, in the words a
@@ -2284,7 +3113,7 @@ let out_of_bounds () =
     (J.dict ~key:(J.string_bounded ~max_length:1 ()) ~value:J.int ())
     [ ("ab", 1) ]
     "[0]: This must be at most 1 character long. (out_of_bounds)";
-  refused "a derived member" placed_json
+  refused "a derived member" placed_shape
     { row = 19; col = 0; note = None; as_ = "black"; board_size = 19 }
     "row: This must be at most 18. (out_of_bounds)";
   Alcotest.(check (result string string))
@@ -2330,11 +3159,11 @@ let bounds_round_trip =
   QCheck.Test.make ~count:2000
     ~name:"what encode writes within its bounds, decode reads back as itself"
     (QCheck.make bounded) (fun v ->
-      match J.encode bounded_json v with
+      match J.Json.encode bounded_shape v with
       | Error { code = J.Unwritable.Out_of_bounds; _ } -> true
       | Error e -> QCheck.Test.fail_report (J.Unwritable.to_string e)
       | Ok s -> (
-          match J.decode bounded_json s with
+          match J.Json.decode bounded_shape s with
           | Ok w -> equal v w || QCheck.Test.fail_reportf "%s read otherwise" s
           | Error ps -> QCheck.Test.fail_report (P.list_to_string ps)))
 
@@ -2370,14 +3199,14 @@ let descriptions_round_trip =
   in
   QCheck.Test.make ~count:2000 ~name:"a description reads back what it writes"
     (QCheck.make sample) (fun v ->
-      match written sample_json v with
+      match written sample_shape v with
       | Error m -> QCheck.Test.fail_report m
       | Ok s -> (
-          match J.decode sample_json s with
+          match J.Json.decode sample_shape s with
           | Error ps -> QCheck.Test.fail_report (P.list_to_string ps)
           | Ok w ->
               Result.equal ~ok:String.equal ~error:String.equal (Ok s)
-                (written sample_json w)))
+                (written sample_shape w)))
 
 (* Options nested every way the combinators allow: each description is
    refused where it is built exactly where an option is over what writes
@@ -2433,7 +3262,7 @@ let rec described =
   | Json ->
       D
         {
-          shape = J.Value.json;
+          shape = J.Value.shape;
           gen =
             oneof_list
               [
@@ -2535,10 +3364,10 @@ let options_round_trip =
           ((not (lossy r)) || QCheck.Test.fail_report "built")
           && List.for_all
                (fun v ->
-                 match J.encode d.shape v with
+                 match J.Json.encode d.shape v with
                  | Error e -> QCheck.Test.fail_report (J.Unwritable.to_string e)
                  | Ok s -> (
-                     match J.decode d.shape s with
+                     match J.Json.decode d.shape s with
                      | Ok w ->
                          d.equal v w
                          || QCheck.Test.fail_reportf "%s read back otherwise" s
@@ -2555,7 +3384,7 @@ let tuples () =
   Alcotest.(check (result (pair int string) reject))
     "read"
     (Ok (1, "a"))
-    (J.decode pair {|[1, "a"]|});
+    (J.Json.decode pair {|[1, "a"]|});
   Alcotest.(check (result string string))
     "written" (Ok {|[1,"a"]|})
     (written pair (1, "a"));
@@ -2583,8 +3412,8 @@ let tuples () =
     (Result.bind
        (Result.map_error
           (fun _ -> "refused")
-          (J.decode waypoint_json {|{"at":[3,4],"label":["tengen",0.5]}|}))
-       (written waypoint_json));
+          (J.Json.decode waypoint_shape {|{"at":[3,4],"label":["tengen",0.5]}|}))
+       (written waypoint_shape));
   let ctx = J.Schema.create () in
   let t = J.Schema.walk ctx J.Schema.Encode ~at:"pair" pair in
   Alcotest.(check string)
@@ -2608,7 +3437,7 @@ let dicts () =
   Alcotest.(check (result (list (pair string int)) reject))
     "read, in the document's order"
     (Ok [ ("b", 2); ("a", 1) ])
-    (J.decode scores {|{"b":2,"a":1}|});
+    (J.Json.decode scores {|{"b":2,"a":1}|});
   Alcotest.(check (result string string))
     "written, in the list's order" (Ok {|{"b":2,"a":1}|})
     (written scores [ ("b", 2); ("a", 1) ]);
@@ -2647,7 +3476,7 @@ let dicts () =
     "a name that is not a word, and a value wrong beside it"
     [ ("purple[name]", "unknown_word"); ("white_side", "unexpected_type") ]
     (problems {|{"purple":1,"white_side":"x"}|}
-       (J.dict ~key:side_json ~value:J.int ()));
+       (J.dict ~key:side_shape ~value:J.int ()));
   Alcotest.(check (list problem))
     "a name too long"
     [ ("abc[name]", "too_long") ]
@@ -2672,13 +3501,13 @@ let dicts () =
     (Result.bind
        (Result.map_error
           (fun _ -> "refused")
-          (J.decode ledger_json
+          (J.Json.decode ledger_shape
              {|{"scores":{"x":1},"by_side":{"black_side":0.5}}|}))
-       (written ledger_json));
+       (written ledger_shape));
   Alcotest.(check (list problem))
     "derived, bounded"
     [ ("scores", "too_few") ]
-    (problems {|{"scores":{}}|} ledger_json);
+    (problems {|{"scores":{}}|} ledger_shape);
   let schema t =
     let ctx = J.Schema.create () in
     let s = J.Schema.walk ctx J.Schema.Encode ~at:"map" t in
@@ -2707,7 +3536,7 @@ let dicts () =
     "z.record(z.string(), z.int()).check(z.refine((o) => Object.keys(o).length \
      >= 1), z.refine((o) => Object.keys(o).length <= 2))"
     zod;
-  let _, zod, _ = schema (J.dict ~key:side_json ~value:J.int ()) in
+  let _, zod, _ = schema (J.dict ~key:side_shape ~value:J.int ()) in
   Alcotest.(check string)
     "keyed by an enum, only the words it has"
     {|z.partialRecord(z.enum(["black_side", "white_side", "not_a_side"]), z.int())|}
@@ -2874,7 +3703,7 @@ let ascii s = String.for_all (fun c -> Char.code c < 0x80) s
 
 let takes host =
   Result.is_ok
-    (J.decode J.uri (V.to_string (V.String ("http://" ^ host ^ "/"))))
+    (J.Json.decode J.uri (V.to_string (V.String ("http://" ^ host ^ "/"))))
 
 let idna_rows () =
   let lines =
@@ -2933,7 +3762,7 @@ let idna_rows () =
 (* The bytes a document is written as: minified, a double in the fewest
    digits that read back as itself, and text escaped as RFC 8259 asks. *)
 let bytes () =
-  let enc v = written J.Value.json v in
+  let enc v = written J.Value.shape v in
   Alcotest.(check (result string string))
     "numbers" (Ok "[0.1,0.30000000000000004,3,-0,1e+21]")
     (enc
@@ -3052,13 +3881,29 @@ let texts_written () =
     (text J.date (2026, 9, 30));
   Alcotest.(check bool)
     "outside its bounds, refused" true
-    (Result.is_error (J.to_text (J.int_bounded ~max:10 ()) 11))
+    (Result.is_error (J.to_text (J.int_bounded ~max:10 ()) 11));
+  let unspellable d v =
+    match J.to_text d v with
+    | Ok t -> "written " ^ t
+    | Error (u : J.Unwritable.t) -> J.Unwritable.code_to_string u.code
+  in
+  Alcotest.(check (list string))
+    "null, a list and an object, which no text holds, refused"
+    [ "unspellable"; "unspellable"; "unspellable"; "written 3"; "written true" ]
+    [
+      unspellable (J.nullable J.string) None;
+      unspellable (J.list J.int) [ 1 ];
+      unspellable J.Value.shape (V.Object []);
+      unspellable (J.nullable J.int) (Some 3);
+      unspellable J.bool true;
+    ]
 
 (* What is written as text reads back as itself. *)
 let texts_round_trip =
   QCheck.Test.make ~count:1000 ~name:"a value written as text reads back"
-    QCheck.(triple int (map Int64.float_of_bits int64) string_printable)
-    (fun (n, f, s) ->
+    QCheck.(
+      quad int (map Int64.float_of_bits int64) string_printable (option bool))
+    (fun (n, f, s, b) ->
       let back d v =
         match J.to_text d v with
         | Error _ -> None
@@ -3067,7 +3912,11 @@ let texts_round_trip =
       Option.equal Int.equal (back J.int n) (Some n)
       && ((not (Float.is_finite f))
          || Option.equal Float.equal (back J.number f) (Some f))
-      && Option.equal String.equal (back J.string s) (Some s))
+      && Option.equal String.equal (back J.string s) (Some s)
+      (* None is null, which no text holds: refused, never read as another. *)
+      && Option.equal (Option.equal Bool.equal)
+           (back (J.nullable J.bool) b)
+           (Option.map Option.some b))
 
 let test_numbers_are_written_as_typed () =
   match
@@ -3206,8 +4055,9 @@ let spellings_known () =
       (9007199254740993., "9007199254740992");
     ]
 
-(* What we write, a reader that is not ours reads back as what we wrote. *)
-let referee =
+(* The reader is held to JSONTestSuite whole, so a text it reads back as the
+   value written is JSON. *)
+let any_value_read_back =
   let open QCheck in
   let rec gen n =
     Gen.(
@@ -3218,6 +4068,7 @@ let referee =
             map (fun b -> V.Bool b) bool;
             map (fun i -> V.Number (float_of_int i)) int_small;
             map (fun f -> V.Number f) (float_bound_inclusive 1e6);
+            map (fun i -> V.Int i) int64;
             map (fun s -> V.String s) (unicode 8);
           ]
       else
@@ -3233,39 +4084,136 @@ let referee =
                 (list_size (int_bound 4) (pair (unicode 4) (gen (n / 2)))) );
           ])
   in
-  let rec yo = function
-    | V.Null -> `Null
-    | V.Bool b -> `Bool b
-    | V.Number f -> `Float f
-    | V.String s -> `String s
-    | V.Array l -> `List (List.map yo l)
-    | V.Object m -> `Assoc (List.map (fun (k, v) -> (k, yo v)) m)
-  in
-  let rec same (a : Yojson.Safe.t) (b : Yojson.Safe.t) =
-    match (a, b) with
-    | `Int x, `Float y | `Float y, `Int x -> Float.equal (float_of_int x) y
-    | `Float x, `Float y -> Float.equal x y
-    | `Int x, `Int y -> x = y
-    | `List xs, `List ys -> List.equal same xs ys
-    | `Assoc xs, `Assoc ys ->
-        List.equal (fun (k, x) (l, y) -> String.equal k l && same x y) xs ys
-    | a, b -> Yojson.Safe.equal a b
-  in
-  Test.make ~count:500 ~name:"yojson reads back what we write, and so do we"
+  Test.make ~count:500 ~name:"any value written reads back as itself"
     (make ~print:V.to_string (Gen.sized gen))
     (fun v ->
-      match written J.Value.json v with
+      match written J.Value.shape v with
       | Error _ -> false
       | Ok s -> (
-          same (Yojson.Safe.from_string s) (yo v)
-          &&
-          match J.decode J.Value.json s with
+          match J.Json.decode J.Value.shape s with
           | Ok w -> V.equal v w
           | Error _ -> false))
+
+(* ------------------------------------------------------------------ *)
+(* JSON Lines *)
+
+type entry = { n : int; what : string }
+
+let entry =
+  J.Object.map (fun n what -> { n; what })
+  |> J.Object.mem "n" J.int ~enc:(fun e -> e.n)
+  |> J.Object.mem "what" J.string ~enc:(fun e -> e.what)
+  |> J.Object.finish
+
+let read_lines ?max_problems text =
+  List.map
+    (function
+      | Ok e -> Printf.sprintf "%d %s" e.n e.what
+      | Error ps -> P.list_to_string ps)
+    (J.Json.decode_lines ?max_problems entry text)
+
+let journal n ~bad =
+  String.concat ""
+    (List.init n (fun i ->
+         if i + 1 = bad then {|{"n": 41, "what": 7}|} ^ "\n"
+         else Printf.sprintf {|{"n": %d, "what": "w"}|} (i + 1) ^ "\n"))
+
+let lines_rows () =
+  let check name expected text =
+    Alcotest.(check (list string)) name expected (read_lines text)
+  in
+  check "a line each, the last with its newline" [ "1 a"; "2 b" ]
+    "{\"n\": 1, \"what\": \"a\"}\n{\"n\": 2, \"what\": \"b\"}\n";
+  check "the last without one" [ "1 a"; "2 b" ]
+    "{\"n\": 1, \"what\": \"a\"}\n{\"n\": 2, \"what\": \"b\"}";
+  check "CR LF" [ "1 a"; "2 b" ]
+    "{\"n\": 1, \"what\": \"a\"}\r\n{\"n\": 2, \"what\": \"b\"}\r\n";
+  check "blank lines skipped, and counted"
+    [ "1 a"; "4:1: what: This is required. (required)" ]
+    "\n{\"n\": 1, \"what\": \"a\"}\n  \t\r\n{\"n\": 2}\n\n";
+  check "nothing, and nothing but blank lines" [] "";
+  check "nothing but blank lines" [] "\n\r\n  \n";
+  (let read = read_lines (journal 60 ~bad:41) in
+   Alcotest.(check int)
+     "a bad line among good ones: every line read" 60 (List.length read);
+   Alcotest.(check (list string))
+     "and the bad one said at its line"
+     [ "41:19: what: This must be text, not a number. (unexpected_type)" ]
+     (List.filter (fun l -> String.contains l ':') read));
+  check "a line not JSON, alone among good ones"
+    [
+      "1 a";
+      "2:2: the document: This is not JSON: a member's name was expected at \
+       byte 23, and the end of the line was found. (syntax)";
+      "3 c";
+    ]
+    "{\"n\": 1, \"what\": \"a\"}\n{\n{\"n\": 3, \"what\": \"c\"}\n";
+  check "and the lines after it"
+    [ "1 a"; "3:1: what: This is required. (required)" ]
+    "{\"n\": 1, \"what\": \"a\"}\r \n{\"n\": 2}\n";
+  check "a line holding more than its value"
+    [
+      "1:23: the document: This is not JSON: the end of the line was expected \
+       at byte 22, and 'x' was found. (syntax)";
+      "2 b";
+    ]
+    "{\"n\": 1, \"what\": \"a\"} x\n{\"n\": 2, \"what\": \"b\"}\n";
+  check "a line ended by a CR alone counted as JSON's reader counts it"
+    [ "1 a"; "3:1: what: This is required. (required)" ]
+    "{\"n\": 1, \"what\": \"a\"}\n\r{\"n\": 2}\n";
+  match
+    J.Json.decode_lines ~max_problems:1 entry
+      "{}\n{\"n\": 2, \"what\": \"b\"}\n"
+  with
+  | [ Error ps; Ok e ] ->
+      Alcotest.(check (list string))
+        "max_problems for each line"
+        [ "required"; "too_many_problems" ]
+        (List.map (fun (p : P.t) -> P.code_to_string p.code) ps);
+      Alcotest.(check int) "and the next line read" 2 e.n
+  | read -> Alcotest.failf "read %d lines" (List.length read)
+
+let lines_written () =
+  Alcotest.(check (result string string))
+    "one value, and its newline" (Ok "{\"n\":1,\"what\":\"a\"}\n")
+    (Result.map_error J.Unwritable.to_string
+       (J.Json.encode_line entry { n = 1; what = "a" }));
+  Alcotest.(check (result string string))
+    "a newline in text escaped, so a value is one line"
+    (Ok "{\"n\":1,\"what\":\"a\\nb\"}\n")
+    (Result.map_error J.Unwritable.to_string
+       (J.Json.encode_line entry { n = 1; what = "a\nb" }))
+
+let lines_round_trip =
+  QCheck.Test.make ~count:500 ~name:"lines written read back, one a value"
+    QCheck.(list (pair int (string_of Gen.printable)))
+    (fun l ->
+      let entries = List.map (fun (n, what) -> { n; what }) l in
+      let text =
+        String.concat ""
+          (List.map
+             (fun e ->
+               match J.Json.encode_line entry e with
+               | Ok s -> s
+               | Error u -> J.Unwritable.to_string u)
+             entries)
+      in
+      List.equal
+        (Result.equal
+           ~ok:(fun a b -> a.n = b.n && String.equal a.what b.what)
+           ~error:(fun _ _ -> false))
+        (List.map Result.ok entries)
+        (J.Json.decode_lines entry text))
 
 let () =
   Alcotest.run "wiretype"
     [
+      ( "JSON Lines",
+        [
+          Alcotest.test_case "read" `Quick lines_rows;
+          Alcotest.test_case "written" `Quick lines_written;
+          QCheck_alcotest.to_alcotest lines_round_trip;
+        ] );
       ( "parser",
         [
           Alcotest.test_case "JSONTestSuite" `Quick suite_rows;
@@ -3278,6 +4226,11 @@ let () =
       ( "descriptions",
         [
           Alcotest.test_case "every problem" `Quick every_problem;
+          Alcotest.test_case "places of values" `Quick places_of_values;
+          Alcotest.test_case "places of names" `Quick places_of_names;
+          Alcotest.test_case "places of unions" `Quick places_of_unions;
+          Alcotest.test_case "places of the rest" `Quick places_of_the_rest;
+          QCheck_alcotest.to_alcotest places_agree;
           Alcotest.test_case "absent and null" `Quick absent_and_null;
           Alcotest.test_case "options inside options" `Quick nested_options;
           QCheck_alcotest.to_alcotest options_round_trip;
@@ -3292,6 +4245,10 @@ let () =
           Alcotest.test_case "itself, shared between domains" `Quick
             itself_shared;
           Alcotest.test_case "values, tuples and the pieces" `Quick values;
+          Alcotest.test_case "integers exact" `Quick exact_integers;
+          QCheck_alcotest.to_alcotest every_int64;
+          Alcotest.test_case "dates and times" `Quick dates_and_times;
+          QCheck_alcotest.to_alcotest date_times_are_instants;
           Alcotest.test_case "malformed descriptions" `Quick
             malformed_descriptions;
         ] );
@@ -3304,6 +4261,10 @@ let () =
       ( "writing",
         [
           Alcotest.test_case "what cannot be written" `Quick unwritable;
+          Alcotest.test_case "a union's tag that cannot be written" `Quick
+            unwritable_tag;
+          Alcotest.test_case "with an indent" `Quick indented;
+          QCheck_alcotest.to_alcotest indented_means_the_same;
           QCheck_alcotest.to_alcotest descriptions_round_trip;
           Alcotest.test_case "outside its bounds" `Quick out_of_bounds;
           QCheck_alcotest.to_alcotest bounds_round_trip;
@@ -3316,8 +4277,13 @@ let () =
           Alcotest.test_case "known spellings" `Quick spellings_known;
           Alcotest.test_case "longer than the buffer" `Quick
             test_a_value_longer_than_the_buffer;
-          QCheck_alcotest.to_alcotest referee;
-        ] );
+          Alcotest.test_case "within writing, and on several domains" `Quick
+            written_within_writing;
+          QCheck_alcotest.to_alcotest texts_checked;
+          QCheck_alcotest.to_alcotest any_value_read_back;
+        ]
+        @ List.map QCheck_alcotest.to_alcotest integers_written
+        @ List.map QCheck_alcotest.to_alcotest exact_numbers );
       ( "derived",
         [
           Alcotest.test_case "fields keep their names" `Quick

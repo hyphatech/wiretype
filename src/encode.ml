@@ -29,26 +29,13 @@ let rec find_cases : type o f. (o, f) S.fields -> o packed option = function
       match find_cases prev with Some p -> Some p | None -> Some (Packed c))
 
 (* RFC 8259 §8.1: a document is UTF-8. *)
-let text b path s =
-  if String.is_valid_utf_8 s then Text.string b s
-  else fail path U.Not_utf8 "This text is not UTF-8."
-
-(* A path as deep as the limit is a line no log keeps -- 1.5 KB at 512,
-   30 KB at 10,000 -- so it is cut to where the nesting starts, which says
-   which part of a document or a value went deep, and the sentence says how
-   far below. What is kept is a path from the root, to a place it has. The
-   reader cuts its path here too, so the two say a depth alike. *)
-let too_deep_shown = 16
+let not_utf8 path = fail path U.Not_utf8 "%s" Sentence.text_not_utf8
+let text b path s = if not (Writing.utf_8 b s) then not_utf8 path
 
 let enter path depth =
   if depth >= max_depth then
-    let below = List.length path - too_deep_shown in
-    if below <= 0 then
-      fail path U.Too_deep "This is nested more than %d deep." max_depth
-    else
-      fail (List.drop below path) U.Too_deep
-        "This is nested more than %d deep, %d %s below here." max_depth below
-        (if below = 1 then "level" else "levels")
+    let path, message = Sentence.too_deep ~max_depth path in
+    fail path U.Too_deep "%s" message
 
 (* A bound broken is refused in the words a reader says it in, the first
    the description states. *)
@@ -58,6 +45,29 @@ let within path = function
 
 let named (about : S.about) =
   if String.equal about.kind "" then "value" else about.kind
+
+(* What a writer refuses, each in one place, so a value is refused with the
+   same code whatever format it is written in. *)
+let not_a_word path w = fail path U.Unspellable "%s" (Sentence.not_a_word w)
+
+let name_not_text path n =
+  fail path U.Name_not_text "%s" (Sentence.name_not_text n)
+
+let name_twice path n = fail path U.Repeated_member "%s" (Sentence.name_twice n)
+let null_as_none path = fail path U.Unspellable "%s" Sentence.null_as_none
+
+let never_written path about =
+  fail path U.Read_only "%s" (Sentence.read_never_written (named about))
+
+let member_never_written path =
+  fail path U.Read_only "%s" Sentence.member_read_never_written
+
+let not_its_union path = fail path U.Unspellable "%s" Sentence.not_its_union
+let unspellable path message = fail path U.Unspellable "%s" message
+let only_itself path = fail path U.Unspellable "%s" Sentence.writes_nothing
+
+let member_twice path =
+  fail path U.Repeated_member "%s" Sentence.repeated_member
 
 (* No description written by hand or derived goes through so many before
    it reads or writes a value: only one that goes round them for ever. *)
@@ -75,10 +85,10 @@ and described : type a. Buffer.t -> path -> int -> int -> a S.t -> a -> unit =
   | S.Bool -> Buffer.add_string b (if v then "true" else "false")
   | S.Int bounds ->
       within path (Bounds.int bounds v);
-      Buffer.add_string b (string_of_int v)
+      Writing.int b v
   | S.Int64 bounds ->
       within path (Bounds.int64 bounds v);
-      Buffer.add_string b (Int64.to_string v)
+      Writing.int64 b v
   | S.Number bounds ->
       if not (Float.is_finite v) then
         fail path U.Unspellable "%s is no JSON number." (Float.to_string v);
@@ -91,7 +101,7 @@ and described : type a. Buffer.t -> path -> int -> int -> a S.t -> a -> unit =
       let w = e.word v in
       if List.exists (fun (w', _) -> String.equal w w') e.words then
         text b path w
-      else fail path U.Unspellable "%S is not one of this enum's words." w
+      else not_a_word path w
   | S.List l ->
       enter path depth;
       (match (l.min_items, l.max_items) with
@@ -125,10 +135,8 @@ and described : type a. Buffer.t -> path -> int -> int -> a S.t -> a -> unit =
           value name at depth d.key k;
           let n = Buffer.contents name in
           if not (String.length n > 0 && Char.equal n.[0] '"') then
-            fail at U.Name_not_text
-              "A map's name is written as text, and this one as %s." n;
-          if Hashtbl.mem names n then
-            fail at U.Repeated_member "The name %s is written twice." n;
+            name_not_text at n;
+          if Hashtbl.mem names n then name_twice at n;
           Hashtbl.add names n ();
           if i > 0 then Buffer.add_char b ',';
           Buffer.add_string b n;
@@ -148,10 +156,7 @@ and described : type a. Buffer.t -> path -> int -> int -> a S.t -> a -> unit =
           if
             Buffer.length b - start = 4
             && String.equal (Buffer.sub b start 4) "null"
-          then
-            fail path U.Unspellable
-              "Some of this value would be written as null, which reads back \
-               as None.")
+          then null_as_none path)
   | S.Object (_, o) ->
       enter path depth;
       Buffer.add_char b '{';
@@ -160,23 +165,17 @@ and described : type a. Buffer.t -> path -> int -> int -> a S.t -> a -> unit =
   | S.Any (about, a) -> (
       match a.pick with
       | Some f -> described b path depth selves (f v) v
-      | None ->
-          fail path U.Read_only "This %s is read and never written."
-            (named about))
+      | None -> never_written path about)
   | S.Map (about, m) -> (
       match m.print with
-      | None ->
-          fail path U.Read_only "This %s is read and never written."
-            (named about)
+      | None -> never_written path about
       | Some f -> (
           match f v with
           | Ok x -> described b path depth selves m.inner x
-          | Error e -> fail path U.Unspellable "%s" e))
+          | Error e -> unspellable path e))
   | S.Value -> json b path depth v
   | S.Rec l ->
-      if selves >= max_selves then
-        fail path U.Unspellable
-          "This is described only as itself, which writes nothing."
+      if selves >= max_selves then only_itself path
       else described b path depth (selves + 1) (Itself.force l) v
 
 (* Any JSON, held to what a reader takes as any description is. *)
@@ -184,7 +183,8 @@ and json b path depth (v : Value.t) =
   match v with
   | Number f when not (Float.is_finite f) ->
       fail path U.Unspellable "%s is no JSON number." (Float.to_string f)
-  | Null | Bool _ | Number _ -> Value.write b v
+  | Null | Bool _ | Int _ | Number _ | Date_time _ | Date _ | Time _ ->
+      Value.write b v
   | String s -> text b path s
   | Array items ->
       enter path depth;
@@ -202,8 +202,7 @@ and json b path depth (v : Value.t) =
       List.iteri
         (fun i (name, x) ->
           let at = P.Member name :: path in
-          if Hashtbl.mem names name then
-            fail at U.Repeated_member "This member is given more than once.";
+          if Hashtbl.mem names name then member_twice at;
           Hashtbl.add names name ();
           if i > 0 then Buffer.add_char b ',';
           text b at name;
@@ -234,22 +233,11 @@ and members : type o. Buffer.t -> path -> int -> o S.obj -> o -> bool -> bool =
       let c =
         match t.enc with
         | Some f -> f v
-        | None ->
-            fail (P.Member t.name :: path) U.Read_only
-              "This member is read and never written."
+        | None -> member_never_written (P.Member t.name :: path)
       in
       let (S.Case_value (cm, k)) = t.enc_case c in
-      (* A case is its union's where its object is one of the cases', by
-         identity, which spells no tag on every write; two cases over one
-         object are not told apart, a case missing from the list is. *)
-      if
-        not
-          (List.exists
-             (fun (S.Case c) -> c.case_about == cm.case_about)
-             t.cases)
-      then
-        fail (P.Member t.name :: path) U.Unspellable
-          "This case is not one of its union's.";
+      if not (listed t.shape t.cases cm) then
+        not_its_union (P.Member t.name :: path);
       let omitted = match t.omit with Some f -> f cm.tag | None -> false in
       let first =
         if omitted then first
@@ -257,6 +245,35 @@ and members : type o. Buffer.t -> path -> int -> o S.obj -> o -> bool -> bool =
       in
       let first = base b path depth o.fields v first in
       members b path depth cm.obj k first
+
+(* Whether a case is one of its union's, as a reader reads what is written
+   of it: a case listed over the same object, by identity, whose tag is
+   written alike. The case itself has the very tag, so only a case not
+   listed, or another made alike, writes tags to compare them. *)
+and listed : type c k tag.
+    tag S.t -> (c, tag) S.case list -> (c, k, tag) S.case_map -> bool =
+ fun shape cases cm ->
+  let text tag =
+    let b = Buffer.create 16 in
+    match value b [] 0 shape tag with
+    | () -> Some (Buffer.contents b)
+    | exception Stop _ -> None
+  in
+  List.exists
+    (fun (S.Case c) -> c.case_about == cm.case_about && c.tag == cm.tag)
+    cases
+  ||
+  match text cm.tag with
+  | None -> false
+  | Some written ->
+      List.exists
+        (fun (S.Case c) ->
+          c.case_about == cm.case_about
+          &&
+          match text c.tag with
+          | Some t -> String.equal t written
+          | None -> false)
+        cases
 
 and base : type o f.
     Buffer.t -> path -> int -> (o, f) S.fields -> o -> bool -> bool =
@@ -270,8 +287,7 @@ and base : type o f.
       (* A write-only member is a request's alone: a password. *)
       | S.Write_only, _ -> first
       | (S.Read_write | S.Read_only), None ->
-          fail (P.Member m.name :: path) U.Read_only
-            "This member is read and never written."
+          member_never_written (P.Member m.name :: path)
       | (S.Read_write | S.Read_only), Some enc ->
           let x = enc v in
           let omitted = match m.omit with Some f -> f x | None -> false in
@@ -287,10 +303,97 @@ and member : type a.
   value b at (depth + 1) shape x;
   false
 
-(* 1024 bytes is 128 words, under the 256 a block may have and still be
-   made on the minor heap. *)
-let run shape v =
-  let b = Buffer.create 1024 in
+(* The minified text laid out again, a member or an item a line: it is JSON
+   this module wrote, so a quote opens and closes text, a backslash inside
+   text escapes the next byte, and an empty list or object is its two
+   brackets side by side. *)
+let indented ~indent s =
+  let b = Buffer.create (String.length s * 2) in
+  let len = String.length s in
+  let line depth =
+    Buffer.add_char b '\n';
+    Buffer.add_string b (String.make (depth * indent) ' ')
+  in
+  let rec go i depth ~in_text =
+    if i < len then
+      let c = String.unsafe_get s i in
+      if in_text then (
+        Buffer.add_char b c;
+        match c with
+        | '\\' ->
+            Buffer.add_char b (String.unsafe_get s (i + 1));
+            go (i + 2) depth ~in_text
+        | '"' -> go (i + 1) depth ~in_text:false
+        | _ -> go (i + 1) depth ~in_text)
+      else
+        match c with
+        | '"' ->
+            Buffer.add_char b c;
+            go (i + 1) depth ~in_text:true
+        | ('[' | '{') as opening ->
+            Buffer.add_char b opening;
+            let closing = if Char.equal opening '[' then ']' else '}' in
+            if i + 1 < len && Char.equal (String.unsafe_get s (i + 1)) closing
+            then (
+              Buffer.add_char b closing;
+              go (i + 2) depth ~in_text)
+            else (
+              line (depth + 1);
+              go (i + 1) (depth + 1) ~in_text)
+        | ']' | '}' ->
+            line (depth - 1);
+            Buffer.add_char b c;
+            go (i + 1) (depth - 1) ~in_text
+        | ',' ->
+            Buffer.add_char b ',';
+            line depth;
+            go (i + 1) depth ~in_text
+        | ':' ->
+            Buffer.add_string b ": ";
+            go (i + 1) depth ~in_text
+        | _ ->
+            Buffer.add_char b c;
+            go (i + 1) depth ~in_text
+  in
+  go 0 0 ~in_text:false;
+  Buffer.contents b
+
+(* A domain writes each document into the buffer it wrote its last in, so a
+   buffer grows to a document's size once, not on every write: a buffer past
+   2 KB is made on the major heap, and so is each it grows to. One written
+   while another is -- by a print function writing JSON of its own, or a
+   fiber that waits inside one -- finds the spare taken and makes its own.
+   A document past [kept] bytes is written in a buffer let go after it, as
+   growing to it costs little beside writing it, and a domain holds no more
+   than that between writes. A new buffer is 1024 bytes, 128 words, under the
+   256 a block may have and still be made on the minor heap. *)
+let kept = 65_536
+let spare : Buffer.t option Domain.DLS.key = Domain.DLS.new_key (fun () -> None)
+
+let buffered write =
+  let b =
+    match Domain.DLS.get spare with
+    | Some b ->
+        Domain.DLS.set spare None;
+        b
+    | None -> Buffer.create 1024
+  in
+  let written = write b in
+  if Buffer.length b <= kept then (
+    Buffer.clear b;
+    Domain.DLS.set spare (Some b));
+  written
+
+(* The most an indent is, as JavaScript's JSON.stringify has it: past it, a
+   reader gains nothing, and a deep value's lines grow past what is held. *)
+let most_indent = 10
+
+let run ?indent shape v =
+  buffered @@ fun b ->
   match value b [] 0 shape v with
-  | () -> Ok (Buffer.contents b)
+  | () -> (
+      match indent with
+      | Some indent when indent >= 1 ->
+          Ok (indented ~indent:(Int.min indent most_indent) (Buffer.contents b))
+      | Some _ | None -> Ok (Buffer.contents b))
   | exception Stop e -> Error e

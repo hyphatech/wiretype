@@ -2,7 +2,7 @@ module J = Wiretype
 
 let () =
   match
-    J.decode Order.order_json
+    J.Json.decode Order.order_shape
       {|{"items": [{"sku": "A1", "count": 2}, {"count": 0}, {"sku": 7}]}|}
   with
   | Ok _ -> ()

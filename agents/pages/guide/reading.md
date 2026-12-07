@@ -1,6 +1,8 @@
 # Reading and its problems
 
-`Wiretype.decode` reads a document in one pass over the text, with the
+Read JSON by a description, every problem at its path and place, and any JSON as a Value.t.
+
+`Wiretype.Json.decode` reads a document in one pass over the text, with the
 description in hand, and reports every problem the document has. It
 returns the value, or the list of problems:
 
@@ -30,7 +32,7 @@ module J = Wiretype
 
 let () =
   match
-    J.decode Order.order_json
+    J.Json.decode Order.order_shape
       {|{"items": [{"sku": "A1", "count": 2}, {"count": 0}, {"sku": 7}]}|}
   with
   | Ok _ -> ()
@@ -44,20 +46,30 @@ let () =
 ```
 
 ```console
-$ dune exec ./reading.exe
+$ dune exec ./problems.exe
 body.items[1].count too_small
 body.items[1].sku required
 body.items[2].sku unexpected_type
 body.items[2].count required
 ```
 
-A problem is `{ at; code; message }`. `Problem.path` prints `at`:
+A problem is `{ at; place; code; message }`. `place` is where the text has
+it: its byte, `offset`, for a program, and its `line` and `column` from 1,
+for a person, a column counted in characters as an editor counts them. A
+value's problem is at its first character; one of how many items or members
+a list or an object has, or of a member it lacks, at its opening bracket; one
+of a member's name -- unknown, given twice, a map's key -- at the name's
+quote. `of_value` and `of_text` read no text a person wrote, so their
+problems have no place, and nor has `too_many_problems`, which is of the
+whole.
+
+`Problem.path` prints `at`:
 `items[2].count`, or `body.items[2].count` with `~root:"body"`, and a map's
 name that is wrong as `scores.purple[name]`. A member's name that is empty,
 or holds anything but letters, digits, `_`, `-`, `$` and non-ASCII text, is
 written quoted as JSON -- `items["a.b"]` -- so a path is one line, and two
-are never spelt alike. `Problem.to_string` is one line for a log: where, the
-sentence, the code; `Problem.list_to_string` is every problem, as one line.
+are never spelt alike. `Problem.to_string` is one line for a log: the place,
+where, the sentence, the code; `Problem.list_to_string` is every problem, as one line.
 
 ## The codes
 
@@ -95,13 +107,13 @@ module J = Wiretype
 let many = "[" ^ String.concat "," (List.init 5 (fun _ -> "true")) ^ "]"
 
 let () =
-  match J.decode ~max_problems:2 (J.list J.int) many with
+  match J.Json.decode ~max_problems:2 (J.list J.int) many with
   | Ok _ -> ()
   | Error problems -> print_endline (J.Problem.list_to_string problems)
 ```
 
 ```console
-[0]: This must be a whole number, not true or false. (unexpected_type); [1]: This must be a whole number, not true or false. (unexpected_type); the document: This has more problems than the 2 listed, and was read no further. (too_many_problems)
+1:2: [0]: This must be a whole number, not true or false. (unexpected_type); 1:7: [1]: This must be a whole number, not true or false. (unexpected_type); the document: This has more problems than the 2 listed, and was read no further. (too_many_problems)
 ```
 
 `~max_depth` is how deep the document may nest, 512 unless given and never
@@ -120,7 +132,7 @@ read two documents. JSONTestSuite runs whole on every test run.
 module J = Wiretype
 
 let read ?max_depth text =
-  match J.decode ?max_depth Order.order_json text with
+  match J.Json.decode ?max_depth Order.order_shape text with
   | Ok _ -> print_endline "read"
   | Error problems ->
       List.iter (fun p -> print_endline (J.Problem.to_string p)) problems
@@ -132,10 +144,10 @@ let () =
 ```
 
 ```console
-items: This must have at least 1 item. (too_few)
-items: This member is given more than once. (repeated_member)
-items[0]: This is not JSON: a value was expected at byte 11, and '}' was found. (syntax)
-items[0]: This is nested more than 2 deep. (too_deep)
+1:11: items: This must have at least 1 item. (too_few)
+1:15: items: This member is given more than once. (repeated_member)
+1:12: items[0]: This is not JSON: a value was expected at byte 11, and '}' was found. (syntax)
+1:12: items[0]: This is nested more than 2 deep. (too_deep)
 ```
 
 Text that is not JSON, and nesting past the limit, are each that one
@@ -163,7 +175,7 @@ module J = Wiretype
 let item = {|{"sku": "A1", "count": 1}|}
 
 let read text =
-  match J.decode Order.order_json text with
+  match J.Json.decode Order.order_shape text with
   | Ok (o : Order.order) ->
       Printf.printf "id %d, note %s\n" o.id
         (Option.value o.note ~default:"none")
@@ -184,47 +196,59 @@ id 0, note ring
 ## Members it does not describe
 
 A member an object does not describe is skipped, and is no part of the
-value: wiretype does not keep it. `Object.error_unknown` makes it a
-problem:
+value: wiretype does not keep it in the value, though
+`Toml.Document.write` keeps it in the file. `Object.error_unknown` makes
+it a problem:
 
 ```ocaml title="unknown_members.ml"
 module J = Wiretype
 
-let sku_json =
+let sku_shape =
   J.Object.map Fun.id
   |> J.Object.mem "sku" J.string
   |> J.Object.error_unknown |> J.Object.finish
 
 let () =
-  match J.decode sku_json {|{"sku": "A1", "colour": "red"}|} with
+  match J.Json.decode sku_shape {|{"sku": "A1", "colour": "red"}|} with
   | Ok _ -> ()
   | Error problems -> print_endline (J.Problem.list_to_string problems)
 ```
 
 ```console
-colour: This is not a member this object has. (unknown_member)
+1:15: colour: This is not a member this object has. (unknown_member)
 ```
 
 ## Any JSON
 
-`Wiretype.Value.json` reads any JSON as a `Value.t`, what reads what nobody
-described. A number there is a double, as I-JSON's are, and an object's
-members are in the order the document has them. `Value.find` is the member
+`Wiretype.Value.shape` reads any JSON as a `Value.t`, what reads what nobody
+described. A whole number 64 bits hold -- no fraction, no exponent -- is an
+`Int`, read from its digits, so none is lost past 2^53; any other number is a
+`Number`, a double, as I-JSON's are, and so is `-0`. `Value.equal` holds
+`Int 1L` and `Number 1.` equal, one number written two ways. An object's
+members are in the order the document has them. A `Date_time`, a `Date` and
+a `Time` are what a format with dates reads, each part kept, built only as
+dates and times the calendar and the clock have; JSON writes each as its
+RFC 3339 text, which `instant` and `date` read. `Value.find` is the member
 of a name:
 
 ```ocaml title="any_json.ml"
 module J = Wiretype
 
 let () =
-  match J.decode J.Value.json {|{"sku": "A1", "count": 2}|} with
+  match J.Json.decode J.Value.shape {|{"sku": "A1", "count": 2}|} with
   | Error problems -> print_endline (J.Problem.list_to_string problems)
   | Ok value -> (
       match J.Value.find "count" value with
+      | Some (Int n) -> Printf.printf "count %Ld\n" n
       | Some (Number n) -> Printf.printf "count %g\n" n
-      | Some _ | None -> print_endline "no count")
+      | Some
+          ( Null | Bool _ | String _ | Date_time _ | Date _ | Time _ | Array _
+          | Object _ )
+      | None ->
+          print_endline "no count")
 ```
 
-`Wiretype.of_value` reads a `Value.t` you already hold, as `decode` reads
+`Wiretype.of_value` reads a `Value.t` you already hold, as `Json.decode` reads
 the JSON it is, with its limits.
 
 ## A value as one text

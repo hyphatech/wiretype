@@ -3,7 +3,7 @@ module J = Wiretype
 let item = {|{"sku": "A1", "count": 1}|}
 
 let read text =
-  match J.decode Order.order_json text with
+  match J.Json.decode Order.order_shape text with
   | Ok (o : Order.order) ->
       Printf.printf "id %d, note %s\n" o.id
         (Option.value o.note ~default:"none")

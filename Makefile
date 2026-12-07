@@ -6,7 +6,7 @@ DOCS_PORT ?= 4321
 REFERENCE = wiretype ppx_wiretype odoc.support
 
 .DEFAULT_GOAL := help
-.PHONY: help setup build test test-zod lint fmt docs docs-serve release
+.PHONY: help setup build test test-zod lint fmt bench docs docs-serve release
 
 help: ## list targets
 	@grep -hE '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
@@ -38,6 +38,14 @@ lint: ## check formatting, docs, the release build and Hypha's rules
 
 fmt: ## format the code
 	$(OPAM) dune fmt
+
+# In the release profile, which is what a user's program runs, in processes
+# of their own: `make bench ARGS='--only toml --processes 3'` for fewer rows
+# and processes, as before and after a change. Where samply is installed,
+# each of wiretype's rows is profiled too, and the findings say where its
+# time and its words go.
+bench: ## measure reading and writing JSON and TOML beside the libraries that do the same
+	$(OPAM) dune exec --profile release bench/bench.exe -- $(ARGS)
 
 docs/node_modules: docs/package.json docs/bun.lock
 	cd docs && bun install --frozen-lockfile

@@ -56,25 +56,31 @@ let spelled f =
    1998.9999999999998. *)
 let multiple f m =
   let ratio = f /. m in
-  Float.abs (ratio -. Float.round ratio)
-  < 4. *. epsilon_float *. Float.max (Float.abs ratio) 1.
+  let off = Float.abs (ratio -. Float.round ratio) in
+  (not (Float.is_nan off))
+  && Float.compare off (4. *. epsilon_float *. Float.max (Float.abs ratio) 1.)
+     < 0
+
+(* Whether [f] stands to the bound [m] as [ok] says of their order. NaN
+   stands in no order to anything, so it meets no bound. *)
+let meets ok f m = (not (Float.is_nan f)) && ok (Float.compare f m)
 
 let number (b : S.number_bounds) f =
   (match b.min with
-    | Some m when not (f >= m) -> at_least spelled m
+    | Some m when not (meets (fun c -> c >= 0) f m) -> at_least spelled m
     | Some _ | None -> [])
   @ (match b.max with
-    | Some m when not (f <= m) -> at_most spelled m
+    | Some m when not (meets (fun c -> c <= 0) f m) -> at_most spelled m
     | Some _ | None -> [])
   @ (match b.above with
-    | Some m when not (f > m) ->
+    | Some m when not (meets (fun c -> c > 0) f m) ->
         [
           ( P.Too_small,
             Printf.sprintf "This must be greater than %s." (spelled m) );
         ]
     | Some _ | None -> [])
   @ (match b.below with
-    | Some m when not (f < m) ->
+    | Some m when not (meets (fun c -> c < 0) f m) ->
         [
           (P.Too_large, Printf.sprintf "This must be less than %s." (spelled m));
         ]

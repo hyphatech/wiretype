@@ -1,11 +1,18 @@
 # Writing
 
-`Wiretype.encode` writes a value as JSON text, minified, or says the first
+Write a value as JSON by its description, and what the writer refuses.
+
+`Wiretype.Json.encode` writes a value as JSON text, minified, or says the first
 place that could not be written, and why:
 
 ```ocaml
-val encode : 'a t -> 'a -> (string, Unwritable.t) result
+val encode : ?indent:int -> 'a t -> 'a -> (string, Unwritable.t) result
 ```
+
+With `~indent:2`, for a file a person reads, each member and item is on a line
+of its own, two spaces deeper than the line it is in, and a name is followed
+by `": "`; an empty list or object stays `[]` or `{}`. The text means what the
+minified one means.
 
 ## What it writes
 
@@ -24,7 +31,7 @@ module J = Wiretype
 
 let () =
   match
-    J.encode Account.account_json
+    J.Json.encode Account.account_shape
       {
         id = 7;
         email = "ada@example.com";
@@ -61,7 +68,7 @@ By hand, `Object.mem ~access:Read_only` or `~access:Write_only`; derived,
 
 ## What it reads, it writes
 
-What `encode` writes, `decode` reads. A value outside a bound its
+What `Json.encode` writes, `Json.decode` reads. A value outside a bound its
 description states, text that is not UTF-8, a member written twice or
 nesting past 512 is refused on writing, at its path with a code, as a
 kind's value it cannot spell is:
@@ -75,11 +82,11 @@ let print = function
 
 let () =
   print
-    (J.encode Account.account_json
+    (J.Json.encode Account.account_shape
        { id = 7; email = String.make 300 'a'; password = ""; balance = 0. });
-  print (J.encode J.number Float.nan);
-  print (J.encode J.string "\xff");
-  print (J.encode (J.map ~parse:String.length J.string) 3)
+  print (J.Json.encode J.number Float.nan);
+  print (J.Json.encode J.string "\xff");
+  print (J.Json.encode (J.map ~parse:String.length J.string) 3)
 ```
 
 ```console
@@ -100,12 +107,12 @@ is no document.
 | `not_utf8` | text that is not UTF-8, which no JSON reader takes |
 | `repeated_member` | a member, or a map's name, written twice |
 | `name_not_text` | a map's name its key's description writes as no text |
-| `too_deep` | nested past what `decode` reads by default |
-| `out_of_bounds` | a value outside a bound its description states, in the words `decode` says it in |
+| `too_deep` | nested past what `Json.decode` reads by default |
+| `out_of_bounds` | a value outside a bound its description states, in the words `Json.decode` says it in |
 
 ## As a value
 
-`Wiretype.to_value` gives the JSON `encode` would write, as a `Value.t`:
+`Wiretype.to_value` gives the JSON `Json.encode` would write, as a `Value.t`:
 
 ```ocaml title="to_value.ml"
 module J = Wiretype
@@ -121,10 +128,10 @@ let () =
 ```
 
 `Value.write` and `Value.to_string` write a `Value.t` in the same
-spellings, but check none of what `encode` checks: a number that is not
+spellings, but check none of what `Json.encode` checks: a number that is not
 finite is written `null`, and text that is not UTF-8, a member given twice
-and nesting of any depth are written as they are. `encode` with
-`Value.json` writes only what `decode` reads. `Wiretype.Text` holds JSON's
+and nesting of any depth are written as they are. `Json.encode` with
+`Value.shape` writes only what `Json.decode` reads. `Wiretype.Text` holds JSON's
 two spellings that are not obvious, a number and a quoted string, for a
 caller writing JSON by hand -- a log line -- so the two spell alike.
 
@@ -149,4 +156,4 @@ Wiretype.nullable: integer or null writes null for a value of its own, so None a
 
 `Object.mem ~absent` over that description reads a missing member as one
 value and `null` as its own: `~absent:None` over a `nullable`,
-`~absent:Value.Null` over `Value.json`.
+`~absent:Value.Null` over `Value.shape`.

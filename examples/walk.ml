@@ -9,4 +9,4 @@ type order = {
 }
 [@@deriving wiretype]
 
-let () = Outline.print_members order_json
+let () = Outline.print_members order_shape

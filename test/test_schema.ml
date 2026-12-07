@@ -203,7 +203,7 @@ let test_kinds_made_as_walked_end () =
 (* A value told apart by one member is one of its cases, each pinned. *)
 type shape = Circle of int | Square of int
 
-let shape_json =
+let shape_shape =
   let circle =
     Wiretype.Object.map ~kind:"circle" (fun r -> r)
     |> Wiretype.Object.mem "radius" Wiretype.int ~enc:Fun.id
@@ -228,7 +228,7 @@ let shape_json =
   |> Wiretype.Object.finish
 
 let test_cases_are_one_of_each () =
-  let ctx, root = walked shape_json in
+  let ctx, root = walked shape_shape in
   let doc = S.Json_schema.document (S.components ctx) root in
   Alcotest.(check (list string))
     "each case, its tag pinned" [ "circle"; "square" ]
@@ -249,7 +249,7 @@ let test_cases_are_one_of_each () =
 type square = int * int
 type move = Pass | Play of square
 
-let move_json =
+let move_shape =
   let passed =
     Wiretype.Object.Case.map true
       (Wiretype.Object.map () |> Wiretype.Object.finish)
@@ -272,7 +272,7 @@ let move_json =
   |> Wiretype.Object.finish
 
 let test_a_tag_left_out_is_optional () =
-  let ctx, root = walked move_json in
+  let ctx, root = walked move_shape in
   let doc = S.Json_schema.document (S.components ctx) root in
   Alcotest.(check (list (list string)))
     "the tag required where it must be written"
@@ -299,14 +299,14 @@ let test_what_is_loose_is_reported () =
   let loose =
     Wiretype.Object.map ~kind:"loose" (fun c j -> (c, j))
     |> Wiretype.Object.mem "colour" colour ~enc:fst
-    |> Wiretype.Object.mem "anything" Wiretype.Value.json ~enc:snd
+    |> Wiretype.Object.mem "anything" Wiretype.Value.shape ~enc:snd
     |> Wiretype.Object.finish
   in
   let ctx, _ = walked loose in
   Alcotest.(check (list string))
     "each, where it is"
     [
-      "test.anything: any JSON (Wiretype.Value.json), which says nothing of \
+      "test.anything: any JSON (Wiretype.Value.shape), which says nothing of \
        its shape";
     ]
     (S.loose ctx);
@@ -394,7 +394,7 @@ type value =
   | Word of string
   | Words of string list
 
-let value_json =
+let value_shape =
   let flag =
     Wiretype.map
       ~parse:(fun b -> Flag b)
@@ -430,7 +430,7 @@ let value_json =
     ()
 
 let test_a_union_of_five_is_described () =
-  let ctx, root = walked ~dir:S.Decode value_json in
+  let ctx, root = walked ~dir:S.Decode value_shape in
   Alcotest.(check (list string)) "nothing loose" [] (S.loose ctx);
   let doc = S.Json_schema.document (S.components ctx) root in
   Alcotest.(check int)
@@ -511,7 +511,7 @@ let test_a_kind_names_one_description () =
    browser checks what the server will refuse. *)
 type slot = { at : Ptime.t; minutes : int; seats : string list }
 
-let slot_json =
+let slot_shape =
   Wiretype.Object.map ~kind:"slot" (fun at minutes seats ->
       { at; minutes; seats })
   |> Wiretype.Object.mem "at" Wiretype.instant ~enc:(fun s -> s.at)
@@ -524,7 +524,7 @@ let slot_json =
   |> Wiretype.Object.finish
 
 let test_bounds_and_kinds_are_said () =
-  let ctx, root = walked slot_json in
+  let ctx, root = walked slot_shape in
   let doc = S.Json_schema.document (S.components ctx) root in
   let props = member [ "$defs"; "Slot"; "properties" ] doc in
   Alcotest.(check string)

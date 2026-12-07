@@ -135,43 +135,15 @@ let spelled x =
    and need no search for them. [-0] keeps the sign its digits would drop. *)
 let exact_integer f =
   Float.is_integer f
-  && Float.abs f < 0x1p53
+  && Float.compare (Float.abs f) 0x1p53 < 0
   && not (Float.sign_bit f && Float.equal f 0.)
 
 let number b f =
   if not (Float.is_finite f) then Buffer.add_string b "null"
-  else if exact_integer f then
-    Buffer.add_string b (string_of_int (Float.to_int f))
+  else if exact_integer f then Writing.int b (Float.to_int f)
   else Buffer.add_string b (spelled f)
 
-let escaped = function
-  | '"' | '\\' | '\x00' .. '\x1F' | '\x7F' -> true
-  | _ -> false
-
-(* The text between escapes is written a run at a time, since most strings
-   have none. *)
-let string b s =
-  let n = String.length s in
-  Buffer.add_char b '"';
-  let rec run from i =
-    if i = n then Buffer.add_substring b s from (i - from)
-    else
-      let c = String.unsafe_get s i in
-      if not (escaped c) then run from (i + 1)
-      else begin
-        Buffer.add_substring b s from (i - from);
-        (match c with
-        | '"' -> Buffer.add_string b {|\"|}
-        | '\\' -> Buffer.add_string b {|\\|}
-        | '\n' -> Buffer.add_string b {|\n|}
-        | '\r' -> Buffer.add_string b {|\r|}
-        | '\t' -> Buffer.add_string b {|\t|}
-        | c -> Buffer.add_string b (Printf.sprintf "\\u%04X" (Char.code c)));
-        run (i + 1) (i + 1)
-      end
-  in
-  run 0 0;
-  Buffer.add_char b '"'
+let string = Writing.string
 
 let quote s =
   let b = Buffer.create (String.length s + 2) in

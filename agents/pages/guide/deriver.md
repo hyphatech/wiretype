@@ -1,7 +1,9 @@
 # The deriver, every attribute
 
+Derive a type's description with [@@deriving wiretype], and every attribute it reads.
+
 `[@@deriving wiretype]` writes a type's description as the value
-`<type>_json` -- `json` for a type named `t` -- and, in a signature, its
+`<type>_shape` -- `shape` for a type named `t` -- and, in a signature, its
 `val`. It reads records, enums, tagged unions, polymorphic variants, type
 parameters and recursive types. Bounds, defaults, `[@with d]`, read-only,
 write-only, deprecated and examples are attributes, and a doc comment is
@@ -115,7 +117,7 @@ A type parameter `'a` is an argument, its description, in order:
 ```ocaml title="page.ml"
 type 'a page = { items : 'a list; next : string option } [@@deriving wiretype]
 
-let products = page_json Product.product_json
+let products = page_shape Product.product_shape
 ```
 
 A type with parameters has no kind unless `[@@kind]` gives it one, so a
@@ -162,7 +164,7 @@ type event = {
 - A `(key * value) list` marked `[@dict]` -- on its field, or on the type
   itself -- is a map (`J.dict`). Unmarked, it is a list of pairs, since
   which one it is cannot be read from the type.
-- Any other type `M.t` is described by `M.json`, and `u` by `u_json`. A
+- Any other type `M.t` is described by `M.shape`, and `u` by `u_shape`. A
   `Wiretype.Value.t`, by whatever alias it is written, is any JSON.
 - An `int32`, a `nativeint`, a `char` and `bytes` have no description, and
   are refused, saying what to write instead.
@@ -171,7 +173,7 @@ Each of these is the same by its stdlib module's name -- `String.t`,
 `'a List.t`, `Stdlib.Int32.t`. The deriver reads only the name written, so
 a module of one of these names declared here is read as the stdlib's, or
 as Ptime's, Mtime's or Uuidm's: its type is described with
-`[@with String.json]`.
+`[@with String.shape]`.
 
 ## What it prints
 
@@ -185,13 +187,13 @@ let () =
   let walk name description =
     ignore (J.Schema.walk ctx Encode ~at:name description : J.Schema.t)
   in
-  walk "product" Product.product_json;
-  walk "drawing" Drawing.drawing_json;
-  walk "answer" Answer.answer_json;
-  walk "person" Person.json;
+  walk "product" Product.product_shape;
+  walk "drawing" Drawing.drawing_shape;
+  walk "answer" Answer.answer_shape;
+  walk "person" Person.shape;
   walk "products" Page.products;
-  walk "tree" Tree.tree_json;
-  walk "event" Event.event_json;
+  walk "tree" Tree.tree_shape;
+  walk "event" Event.event_shape;
   print_string (J.Schema.Zod.components (J.Schema.components ctx))
 ```
 
@@ -257,7 +259,7 @@ say nothing; a short name that is none of these is left to another
 deriver.
 
 A function, an object type and a variant constructor with more than one
-argument have no JSON shape here. Each refusal is an error at its place in
+argument have no description here. Each refusal is an error at its place in
 the derived code, with what to write instead, so an editor shows every one
 in a file, and the rest of the file is still derived.
 

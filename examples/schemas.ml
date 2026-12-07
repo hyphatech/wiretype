@@ -1,7 +1,7 @@
 module J = Wiretype
 
 let ctx = J.Schema.create ()
-let root = J.Schema.walk ctx Encode ~at:"line" Line.line_json
+let root = J.Schema.walk ctx Encode ~at:"line" Line.line_shape
 
 let () =
   match J.Schema.errors ctx with

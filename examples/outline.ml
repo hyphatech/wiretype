@@ -33,4 +33,6 @@ let print_members (type o) (description : o S.t) =
       List.iter
         (fun (name, what) -> Printf.printf "%s: %s\n" name what)
         (members o.fields)
-  | _ -> print_endline (sort description)
+  | Null _ | Bool | Int _ | Int64 _ | Number _ | String _ | Enum _ | List _
+  | Tuple _ | Dict _ | Nullable _ | Any _ | Map _ | Value | Rec _ ->
+      print_endline (sort description)

@@ -14,7 +14,7 @@ let () =
   walk "first" (item "a");
   walk "second" (item "b");
   walk "big" (J.int_bounded ~max:(1 lsl 60) ());
-  walk "extra" J.Value.json;
+  walk "extra" J.Value.shape;
   List.iter
     (fun e -> print_endline (J.Schema.error_to_string e))
     (J.Schema.errors ctx);

@@ -36,7 +36,14 @@ let code_to_string = function
   | Malformed -> "malformed"
   | Too_many_problems -> "too_many_problems"
 
-type t = { at : segment list; code : code; message : string }
+type place = { offset : int; line : int; column : int }
+
+type t = {
+  at : segment list;
+  place : place option;
+  code : code;
+  message : string;
+}
 
 (* What ends a line, or changes the order a reader sees text in, though it is
    not ASCII: the C1 controls, NEL among them, the line and paragraph
@@ -111,7 +118,10 @@ let path ?(root = "") at =
   Buffer.contents b
 
 let to_string p =
-  Printf.sprintf "%s: %s (%s)"
+  Printf.sprintf "%s%s: %s (%s)"
+    (match p.place with
+    | Some { line; column; offset = _ } -> Printf.sprintf "%d:%d: " line column
+    | None -> "")
     (match path p.at with "" -> "the document" | s -> s)
     p.message (code_to_string p.code)
 

@@ -179,6 +179,69 @@ let spot =
     |> mem "name" J.string ~enc:fst
     |> mem "level" level ~enc:snd |> finish)
 
+(* Names a JavaScript object inherits, which are no members of it until a
+   document gives them. *)
+type inherited = { constructor : string; to_string : int option }
+
+let inherited =
+  J.Object.map ~kind:"inherited" (fun constructor to_string ->
+      { constructor; to_string })
+  |> J.Object.mem "constructor" J.string ~enc:(fun i -> i.constructor)
+  |> J.Object.opt_mem "toString" J.int ~enc:(fun i -> i.to_string)
+  |> J.Object.finish
+
+(* What the printer must spell for OCaml: a keyword since OCaml 5.3, a name
+   that starts with a quote, one with no letter at all, one that holds what
+   ends a JavaScript string's quotes, a doc holding what OCaml reads inside a
+   comment, and bounds a double prints with an exponent. *)
+type awkward = {
+  effect_ : bool;
+  quoted : bool;
+  unnamed : bool;
+  ended : bool;
+  far : float;
+  many : int64;
+}
+
+let awkward =
+  J.Object.map ~kind:"awkward"
+    ~doc:{|A " alone, a comment's (* and {| opening, and *) its end.|}
+    (fun effect_ quoted unnamed ended far many ->
+      { effect_; quoted; unnamed; ended; far; many })
+  |> J.Object.mem "effect" J.bool ~doc:{|Said "effect".|} ~enc:(fun a ->
+      a.effect_)
+  |> J.Object.mem "'id" J.bool ~enc:(fun a -> a.quoted)
+  |> J.Object.mem "!!" J.bool ~enc:(fun a -> a.unnamed)
+  |> J.Object.mem "a|js}b" J.bool ~enc:(fun a -> a.ended)
+  |> J.Object.mem "far" (J.number_bounded ~max:1e21 ()) ~enc:(fun a -> a.far)
+  |> J.Object.mem "many" (J.int64_bounded ~max:10_000_000_000_000_000L ())
+       ~enc:(fun a -> a.many)
+  |> J.Object.finish
+
+(* A union whose tags are numbers, which JavaScript spells otherwise than
+   the server: one past 2^53 a double holds, and one written with an
+   exponent. *)
+type step = Tiny | Huge
+
+let step =
+  let tiny =
+    J.Object.Case.map 0.000001
+      (J.Object.map () |> J.Object.finish)
+      ~dec:(fun () -> Tiny)
+  in
+  let huge =
+    J.Object.Case.map 9007199254740994.
+      (J.Object.map () |> J.Object.finish)
+      ~dec:(fun () -> Huge)
+  in
+  J.Object.map ~kind:"step" Fun.id
+  |> J.Object.case_mem "at" J.number ~enc:Fun.id
+       ~enc_case:(function
+         | Tiny -> J.Object.Case.value tiny ()
+         | Huge -> J.Object.Case.value huge ())
+       J.Object.Case.[ make tiny; make huge ]
+  |> J.Object.finish
+
 (* What is read by its name in the rows: a component's name, as the printed
    module names its functions from it. *)
 let all : (string * packed) list =
@@ -196,7 +259,7 @@ let all : (string * packed) list =
     ("Maybe", P (J.nullable J.int));
     ("Spots", P (J.list spot));
     ("MaybeSpot", P (J.nullable spot));
-    ("Anything", P J.Value.json);
+    ("Anything", P J.Value.shape);
     ("Words", P (J.list ~min_items:1 (J.string_bounded ~min_length:2 ())));
     ("Instant", P J.instant);
     ("Date", P J.date);
@@ -208,6 +271,10 @@ let all : (string * packed) list =
     ("Uri", P J.uri);
     ("Ipv4", P J.ipv4);
     ("Ipv6", P J.ipv6);
+    ("Inherited", P inherited);
+    ("Counts", P (J.dict ~key:J.string ~value:J.int ()));
+    ("Awkward", P awkward);
+    ("Step", P step);
   ]
 
 (* The kinds' rows name each kind as test_wiretype does. *)

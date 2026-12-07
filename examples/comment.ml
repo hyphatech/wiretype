@@ -12,4 +12,4 @@ let rec comment =
          ~enc:(fun c -> c.replies)
     |> J.Object.finish)
 
-let comment_json = J.rec' comment
+let comment_shape = J.rec' comment
