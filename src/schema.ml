@@ -1302,6 +1302,17 @@ module Melange = struct
     | `Null -> "JSONNull"
     | `Any -> "_"
 
+  (* The OCaml that gives [Some last] once each of [vars], all read before
+     it, is [Some]: one match a variable, each naming both its cases, so a
+     case added to what is read is one the compiler points at. *)
+  let each_read vars last =
+    List.fold_right
+      (fun v inner ->
+        Printf.sprintf "(match %s with | None -> None | Some %s -> %s)" v v
+          inner)
+      vars
+      (Printf.sprintf "Some (%s)" last)
+
   let rec either = function
     | [] -> "nothing at all"
     | [ w ] -> w
@@ -1445,8 +1456,7 @@ module Melange = struct
                 String.concat " * " (List.map (fun p -> paren p.ty) items));
           read =
             Printf.sprintf
-              "(fun ctx path j -> Wire.tuple %d ctx path j (fun items -> \
-               %smatch %s with | %s -> Some %s | _ -> None))"
+              "(fun ctx path j -> Wire.tuple %d ctx path j (fun items -> %s%s))"
               n
               (String.concat ""
                  (List.mapi
@@ -1456,9 +1466,7 @@ module Melange = struct
                          in "
                         i p.read i i)
                     items))
-              (tuple vars)
-              (tuple (List.map (fun v -> "Some " ^ v) vars))
-              (tuple vars);
+              (each_read vars (tuple vars));
           write =
             Printf.sprintf
               "(fun ctx path %s -> Wire.w_tuple ctx path (fun () -> [|%s|]))"
@@ -1713,19 +1721,16 @@ module Melange = struct
       match members with
       | [] -> check ^ "Some " ^ make "()"
       | _ ->
-          Printf.sprintf "%s%smatch (%s) with | (%s) -> Some (%s) | _ -> None"
-            reads check
-            (String.concat ", "
-               (List.map (fun (_, f, _, _, _) -> "m_" ^ f) members))
-            (String.concat ", "
-               (List.map (fun (_, f, _, _, _) -> "Some m_" ^ f) members))
-            (make
-               (Printf.sprintf "{%s }"
-                  (String.concat ""
-                     (List.map
-                        (fun (_, f, _, _, _) ->
-                          Printf.sprintf " %s = m_%s;" f f)
-                        members))))
+          Printf.sprintf "%s%s%s" reads check
+            (each_read
+               (List.map (fun (_, f, _, _, _) -> "m_" ^ f) members)
+               (make
+                  (Printf.sprintf "{%s }"
+                     (String.concat ""
+                        (List.map
+                           (fun (_, f, _, _, _) ->
+                             Printf.sprintf " %s = m_%s;" f f)
+                           members)))))
     in
     let written v =
       String.concat "; "

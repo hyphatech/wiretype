@@ -92,6 +92,11 @@
   tag and `Json.decode` refused.
 - A union built directly as a `Shape` reads no case by a tag JSON cannot
   write, such as `nan`, which it read as `null`.
+- The printed Melange module passes a linter that holds code to naming
+  every case: it reads each member, item and tuple's value by a match that
+  names both `Some` and `None`, never `_`, and holds no `Obj.magic` and no
+  `Option.get`, so a project that saves it beside its code and runs litany
+  over it finds nothing to change.
 - The printed Melange module finds a member only where the document gives
   it, never one every JavaScript object inherits: `{}` lacked a required
   `constructor` on the server and held a function in the browser. It
